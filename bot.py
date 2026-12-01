@@ -24,8 +24,7 @@ async def request_image_generation(prompt: str) -> tuple[str | None, str | None]
             create_payload = {
                 "api_key": CHAD_API_KEY,
                 "prompt": prompt,
-                "aspect_ratio": "1:1",
-                "img_count": 1
+                "aspect_ratio": "1:1"
             }
             logging.info(f"Создаем задачу генерации для: {prompt}")
             async with session.post(create_url, json=create_payload, headers=headers, timeout=aiohttp.ClientTimeout(total=30)) as resp:
@@ -42,7 +41,7 @@ async def request_image_generation(prompt: str) -> tuple[str | None, str | None]
         except Exception as e:
             return None, f"Ошибка при обращении к API: {e}"
 
-        # Шаг 2: Проверка статуса готовности (каждые 2 секунды до 60 секунд)
+        # Шаг 2: Проверка статуса готовности (опрос до 60 секунд)
         check_payload = {
             "api_key": CHAD_API_KEY,
             "content_id": content_id
