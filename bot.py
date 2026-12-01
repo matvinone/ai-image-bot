@@ -11,10 +11,9 @@ bot = Bot(token=TELEGRAM_BOT_TOKEN)
 dp = Dispatcher()
 
 async def request_image_generation(prompt: str) -> tuple[str | None, str | None]:
+    # Точный рабочий эндпоинт Chad API для генерации изображений
     url = "https://ask.chadgpt.ru/api/public/flux-image-create"
     headers = {"Content-Type": "application/json"}
-    
-    # Передаем только разрешенные параметры
     payload = {
         "api_key": CHAD_API_KEY,
         "prompt": prompt
@@ -52,7 +51,7 @@ async def request_image_generation(prompt: str) -> tuple[str | None, str | None]
 
 @dp.message(Command("start"))
 async def start_handler(message: types.Message):
-    await message.answer("👋 Привет! Напиши текстовое описание, и я создам картинку.")
+    await message.answer("👋 Привет! Напиши текстовое описание, и я сгенерирую картинку.")
 
 @dp.message()
 async def generate_handler(message: types.Message):
@@ -64,7 +63,11 @@ async def generate_handler(message: types.Message):
     image_url, error = await request_image_generation(prompt)
 
     if image_url:
-        await message.reply_photo(photo=image_url, caption=f"✨ **Результат:**\n_{prompt}_", parse_mode="Markdown")
+        await message.reply_photo(
+            photo=image_url, 
+            caption=f"✨ **Результат:**\n_{prompt}_", 
+            parse_mode="Markdown"
+        )
     else:
         await message.answer(f"❌ Не удалось сгенерировать изображение.\nПричина: `{error}`", parse_mode="Markdown")
     
