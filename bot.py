@@ -13,54 +13,54 @@ CHAD_API_KEY = os.getenv("CHAD_API_KEY", "chad-25627aaef302e1c8383931e598a0b7ca9
 bot = Bot(token=TELEGRAM_BOT_TOKEN)
 dp = Dispatcher()
 
-async def request_image_generation(prompt: str) -> tuple[str | None, str | None]:
-    # Официальный рабочий эндпоинт API Chad для генерации изображений
-    url = "https://api.chadgpt.ru/api/image-create"
-    headers = {
-        "Content-Type": "application/json"
-    }
-    payload = {
-        "api_key": CHAD_API_KEY,
-        "prompt": prompt
-    }
-
+async def call_chad_endpoint(session: aiohttp.ClientSession, url: str, payload: dict) -> tuple[str | None, str | None]:
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.post(
-                url, 
-                json=payload, 
-                headers=headers, 
-                timeout=aiohttp.ClientTimeout(total=90)
-            ) as response:
-                try:
-                    data = await response.json()
-                except Exception:
-                    text_resp = await response.text()
-                    return None, f"Ошибка {response.status}: {text_resp[:150]}"
+        headers = {"Content-Type": "application/json"}
+        async with session.post(url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=90)) as response:
+            content_type = response.headers.get("Content-Type", "")
+            if "application/json" not in content_type:
+                text_preview = await response.text()
+                return None, f"HTML response from {url}: {text_preview[:80]}"
+            
+            data = await response.json()
+            logging.info(f"Response from {url} [{response.status}]: {data}")
 
-                logging.info(f"API Ответ [{response.status}]: {data}")
-
-                if response.status == 200:
-                    if data.get("is_success"):
-                        img_url = data.get("image_url") or data.get("url")
-                        if img_url:
-                            return img_url, None
-                        return None, f"В ответе нет ссылки на изображение: {data}"
-                    else:
-                        err_msg = data.get("error_message") or data.get("message") or str(data)
-                        return None, err_msg
-                else:
-                    err = data.get("error_message") or data.get("detail") or data.get("message") or str(data)
-                    return None, f"HTTP {response.status}: {err}"
-
-    except asyncio.TimeoutError:
-        return None, "Превышено время ожидания ответа от сервера нейросети."
+            if response.status == 200:
+                if data.get("is_success") is True or data.get("status") == "success":
+                    img_url = data.get("image_url") or data.get("url") or data.get("results")
+                    if isinstance(img_url, list) and len(img_url) > 0:
+                        img_url = img_url[0]
+                    if img_url:
+                        return str(img_url), None
+                
+                err = data.get("error_message") or data.get("message") or data.get("detail") or str(data)
+                return None, err
+            else:
+                err = data.get("error_message") or data.get("detail") or str(data)
+                return None, f"HTTP {response.status}: {err}"
     except Exception as e:
-        return None, f"Ошибка соединения: {e}"
+        return None, str(e)
+
+async def request_image_generation(prompt: str) -> tuple[str | None, str | None]:
+    endpoints = [
+        ("https://ask.chadgpt.ru/api/public/image-create", {"api_key": CHAD_API_KEY, "prompt": prompt}),
+        ("https://ask.chadgpt.ru/api/public/flux-schnell/generate", {"api_key": CHAD_API_KEY, "prompt": prompt}),
+        ("https://ask.chadgpt.ru/api/public/dalle-3", {"api_key": CHAD_API_KEY, "prompt": prompt}),
+    ]
+
+    last_error = "Не удалось выполнить запрос"
+    async with aiohttp.ClientSession() as session:
+        for url, payload in endpoints:
+            img_url, err = await call_chad_endpoint(session, url, payload)
+            if img_url:
+                return img_url, None
+            last_error = err
+
+    return None, last_error
 
 @dp.message(Command("start"))
 async def start_handler(message: types.Message):
-    await message.answer("👋 Привет! Напиши текстовый запрос, и я сгенерирую картинку.")
+    await message.answer("👋 Привет! Напиши текстовое описание, и я сгенерирую картинку.")
 
 @dp.message()
 async def generate_handler(message: types.Message):
@@ -82,7 +82,7 @@ async def generate_handler(message: types.Message):
         else:
             await message.answer(f"❌ Не удалось сгенерировать:\n`{error}`", parse_mode="Markdown")
     except Exception as e:
-        await message.answer(f"❌ Произошла ошибка: `{e}`", parse_mode="Markdown")
+        await message.answer(f"❌ Ошибка: `{e}`", parse_mode="Markdown")
     finally:
         try:
             await status_msg.delete()
@@ -91,7 +91,7 @@ async def generate_handler(message: types.Message):
 
 async def main():
     await bot.delete_webhook(drop_pending_updates=True)
-    logging.info("Бот успешно запущен и готов к работе!")
+    logging.info("Бот запущен и готов к работе!")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
