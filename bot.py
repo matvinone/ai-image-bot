@@ -19,7 +19,7 @@ async def request_image_generation(prompt: str) -> tuple[str | None, str | None]
     headers = {"Content-Type": "application/json"}
 
     async with aiohttp.ClientSession() as session:
-        # Шаг 1. Создаем задачу на генерацию
+        # Шаг 1: Создание задачи на генерацию
         try:
             create_payload = {
                 "api_key": CHAD_API_KEY,
@@ -27,53 +27,59 @@ async def request_image_generation(prompt: str) -> tuple[str | None, str | None]
                 "aspect_ratio": "1:1",
                 "img_count": 1
             }
+            logging.info(f"Создаем задачу генерации для: {prompt}")
             async with session.post(create_url, json=create_payload, headers=headers, timeout=aiohttp.ClientTimeout(total=30)) as resp:
                 if resp.status != 200:
                     err_text = await resp.text()
-                    return None, f"Ошибка запуска генерации ({resp.status}): {err_text[:100]}"
+                    return None, f"Ошибка создания задачи (HTTP {resp.status}): {err_text[:120]}"
                 
                 data = await resp.json()
+                logging.info(f"Ответ создания задачи: {data}")
                 content_id = data.get("content_id")
                 if not content_id:
-                    return None, f"Не получен content_id: {data}"
+                    return None, f"Не получен ID генерации: {data}"
 
         except Exception as e:
-            return None, f"Ошибка при создании задачи: {e}"
+            return None, f"Ошибка при обращении к API: {e}"
 
-        # Шаг 2. Ожидаем завершения генерации (опрос каждые 2 секунды, до 60 секунд)
+        # Шаг 2: Проверка статуса готовности (каждые 2 секунды до 60 секунд)
         check_payload = {
             "api_key": CHAD_API_KEY,
             "content_id": content_id
         }
 
-        for _ in range(30):
+        for attempt in range(1, 31):
             await asyncio.sleep(2)
             try:
+                logging.info(f"Проверка статуса #{attempt} для content_id={content_id}...")
                 async with session.post(check_url, json=check_payload, headers=headers, timeout=aiohttp.ClientTimeout(total=20)) as resp:
                     if resp.status == 200:
                         status_data = await resp.json()
+                        logging.info(f"Статус задачи: {status_data}")
                         status = status_data.get("status")
 
                         if status == "completed":
                             output = status_data.get("output", [])
                             if output and len(output) > 0:
                                 return output[0], None
-                            return None, "Статус completed, но список изображений пуст."
+                            return None, "Генерация завершена, но список изображений пуст."
                         
                         elif status == "failed":
-                            err = status_data.get("error") or status_data.get("message") or "Генерация завершилась с ошибкой"
-                            return None, str(err)
+                            err_msg = status_data.get("error") or status_data.get("message") or "Генерация завершилась с ошибкой."
+                            return None, str(err_msg)
+                    else:
+                        logging.warning(f"Ошибка проверки статуса (HTTP {resp.status})")
             except Exception as e:
-                logging.warning(f"Ошибка проверки статуса: {e}")
+                logging.warning(f"Исключение при проверке: {e}")
 
-        return None, "Превышено время ожидания готовности изображения."
+        return None, "Превышено время ожидания готовности изображения (60 сек)."
 
 @dp.message(Command("start"))
 async def start_handler(message: types.Message):
     await message.answer(
         "👋 **Привет!**\n\n"
-        "Я бот для генерации изображений нейросетью **FLUX** через Chad API.\n\n"
-        "Напишите текстовый запрос (например: `рыжий кот в очках читает книгу`), и я создам картинку!",
+        "Я бот для создания изображений нейросетью **Flux 1 Schnell** через Chad API.\n\n"
+        "Напишите любой текстовый запрос, и я сгенерирую картинку!",
         parse_mode="Markdown"
     )
 
@@ -83,7 +89,7 @@ async def generate_handler(message: types.Message):
     if not prompt:
         return
 
-    status_msg = await message.answer("🎨 Генерирую изображение, пожалуйста, подождите...")
+    status_msg = await message.answer("🎨 Генерирую изображение, пожалуйста, подождите (5-10 сек)...")
 
     try:
         image_url, error = await request_image_generation(prompt)
@@ -97,7 +103,7 @@ async def generate_handler(message: types.Message):
         else:
             await message.answer(f"❌ Ошибка генерации:\n`{error}`", parse_mode="Markdown")
     except Exception as e:
-        await message.answer(f"❌ Ошибка: `{e}`", parse_mode="Markdown")
+        await message.answer(f"❌ Ошибка отправки: `{e}`", parse_mode="Markdown")
     finally:
         try:
             await status_msg.delete()
