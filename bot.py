@@ -11,54 +11,93 @@ bot = Bot(token=TELEGRAM_BOT_TOKEN)
 dp = Dispatcher()
 
 async def request_image_generation(prompt: str) -> tuple[str | None, str | None]:
-    # Актуальный OpenAI-совместимый эндпоинт Chad API
-    url = "https://api.chadgpt.ru/v1/images/generations"
-    headers = {
-        "Authorization": f"Bearer {CHAD_API_KEY}",
-        "Content-Type": "application/json"
-    }
-    payload = {
-        "prompt": prompt,
-        "model": "flux-schnell",
-        "n": 1,
-        "size": "1024x1024"
-    }
+    # Список всех возможных актуальных вариантов API Chad
+    variants = [
+        # Вариант 1: Официальный быстрый эндпоинт (midjourney/flux)
+        {
+            "url": "https://ask.chadgpt.ru/api/public/midjourney/create",
+            "headers": {"Content-Type": "application/json"},
+            "payload": {
+                "api_key": CHAD_API_KEY,
+                "prompt": prompt
+            }
+        },
+        # Вариант 2: Стандартный эндпоинт генерации
+        {
+            "url": "https://ask.chadgpt.ru/api/public/image-create",
+            "headers": {"Content-Type": "application/json"},
+            "payload": {
+                "api_key": CHAD_API_KEY,
+                "prompt": prompt,
+                "width": 1024,
+                "height": 1024
+            }
+        },
+        # Вариант 3: OpenAI-совместимый v1
+        {
+            "url": "https://ask.chadgpt.ru/v1/images/generations",
+            "headers": {
+                "Authorization": f"Bearer {CHAD_API_KEY}",
+                "Content-Type": "application/json"
+            },
+            "payload": {
+                "prompt": prompt,
+                "model": "flux-schnell",
+                "n": 1,
+                "size": "1024x1024"
+            }
+        }
+    ]
 
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.post(
-                url, 
-                json=payload, 
-                headers=headers, 
-                timeout=aiohttp.ClientTimeout(total=120)
-            ) as response:
-                try:
-                    data = await response.json()
-                except Exception:
-                    text_resp = await response.text()
-                    return None, f"Ошибка сервера ({response.status}): {text_resp[:200]}"
-                
-                print(f"[API Status {response.status}]: {data}")
+    last_error = "Неизвестная ошибка"
 
-                if response.status == 200:
-                    # Разбор стандартного ответа OpenAI API: {"data": [{"url": "..."}]}
-                    if "data" in data and isinstance(data["data"], list) and len(data["data"]) > 0:
-                        img_url = data["data"][0].get("url") or data["data"][0].get("b64_json")
-                        if img_url:
-                            return img_url, None
-                    
-                    # Запасной разбор альтернативных ключей
-                    img_url = data.get("image_url") or data.get("url") or data.get("response")
-                    if img_url:
-                        return img_url, None
+    async with aiohttp.ClientSession() as session:
+        for idx, variant in enumerate(variants, start=1):
+            try:
+                print(f"Попытка запроса #{idx} к {variant['url']}...")
+                async with session.post(
+                    variant["url"],
+                    json=variant["payload"],
+                    headers=variant["headers"],
+                    timeout=aiohttp.ClientTimeout(total=90)
+                ) as response:
+                    print(f"Ответ #{idx} (HTTP {response.status})")
+                    try:
+                        data = await response.json()
+                    except Exception:
+                        data_text = await response.text()
+                        print(f"Не JSON: {data_text[:200]}")
+                        last_error = f"HTTP {response.status}: {data_text[:100]}"
+                        continue
+
+                    print(f"Тело ответа #{idx}: {data}")
+
+                    if response.status == 200:
+                        # 1. Формат Chad API: {"is_success": true, "image_url": "..."}
+                        if data.get("is_success") and data.get("image_url"):
+                            return data.get("image_url"), None
                         
-                    return None, f"Не удалось извлечь изображение из ответа: {data}"
-                else:
-                    error_msg = data.get("error", {}).get("message") or data.get("error_message") or data.get("detail") or str(data)
-                    return None, error_msg
-    except Exception as e:
-        print(f"Exception: {e}")
-        return None, str(e)
+                        # 2. Формат OpenAI: {"data": [{"url": "..."}]}
+                        if "data" in data and isinstance(data["data"], list) and len(data["data"]) > 0:
+                            img = data["data"][0].get("url") or data["data"][0].get("b64_json")
+                            if img:
+                                return img, None
+                        
+                        # 3. Прямые поля url / response / result
+                        for key in ["image_url", "url", "response", "result", "file_url"]:
+                            if data.get(key) and isinstance(data[key], str) and data[key].startswith("http"):
+                                return data[key], None
+
+                        last_error = data.get("error_message") or data.get("message") or str(data)
+                    else:
+                        error_detail = data.get("error_message") or data.get("error", {}).get("message") or data.get("detail") or str(data)
+                        last_error = f"HTTP {response.status}: {error_detail}"
+
+            except Exception as e:
+                print(f"Ошибка в попытке #{idx}: {e}")
+                last_error = str(e)
+
+    return None, last_error
 
 @dp.message(Command("start"))
 async def start_handler(message: types.Message):
@@ -75,13 +114,13 @@ async def generate_handler(message: types.Message):
 
     if image_url:
         await message.reply_photo(
-            photo=image_url, 
-            caption=f"✨ **Результат:**\n_{prompt}_", 
+            photo=image_url,
+            caption=f"✨ **Результат:**\n_{prompt}_",
             parse_mode="Markdown"
         )
     else:
-        await message.answer(f"❌ Не удалось сгенерировать изображение.\nПричина: `{error}`", parse_mode="Markdown")
-    
+        await message.answer(f"❌ Не удалось сгенерировать:\n`{error}`", parse_mode="Markdown")
+
     try:
         await status_msg.delete()
     except Exception:
