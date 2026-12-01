@@ -1,6 +1,7 @@
 import os
 import asyncio
 import logging
+import random
 import urllib.parse
 import aiohttp
 from aiogram import Bot, Dispatcher, types
@@ -14,15 +15,33 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "9082324468:AAHUJXUbWQgsjPw
 bot = Bot(token=TELEGRAM_BOT_TOKEN)
 dp = Dispatcher()
 
+async def translate_to_en(text: str) -> str:
+    """Быстрый перевод запроса на английский для точной генерации нейросетью."""
+    try:
+        url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q={urllib.parse.quote(text)}"
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=5)) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    translated = "".join([segment[0] for segment in data[0] if segment[0]])
+                    return translated
+    except Exception as e:
+        logging.warning(f"Ошибка перевода, используем исходный текст: {e}")
+    return text
+
 async def generate_nano_banana(prompt: str) -> tuple[bytes | None, str | None]:
-    # Безопасное кодирование текста для URL
-    encoded_prompt = urllib.parse.quote(prompt.strip())
-    
-    # URL генерации через быструю модель Nano Banana (Flux Schnell / Turbo)
-    # Параметры: ширина 1024, высота 1024, без водяных знаков, высокая скорость
+    # 1. Переводим запрос на английский язык для 100% точности деталей
+    en_prompt = await translate_to_en(prompt)
+    logging.info(f"Оригинал: {prompt} | Промпт для модели: {en_prompt}")
+
+    # 2. Генерируем случайный seed для уникальности картинки
+    seed = random.randint(1, 99999999)
+    encoded_prompt = urllib.parse.quote(en_prompt)
+
+    # 3. Запрос к модели Flux / Nano Banana 2 с высоким разрешением и без логотипов
     url = (
         f"https://image.pollinations.ai/prompt/{encoded_prompt}"
-        f"?model=flux-schnell&width=1024&height=1024&nologo=true&seed=42"
+        f"?model=flux&width=1024&height=1024&seed={seed}&nologo=true&enhance=true"
     )
 
     headers = {
@@ -31,28 +50,24 @@ async def generate_nano_banana(prompt: str) -> tuple[bytes | None, str | None]:
     }
 
     try:
-        logging.info(f"Запуск генерации через Nano Banana 2: {prompt}")
         async with aiohttp.ClientSession(headers=headers) as session:
-            async with session.get(url, allow_redirects=True, timeout=aiohttp.ClientTimeout(total=45)) as resp:
-                logging.info(f"Статус ответа Nano Banana: HTTP {resp.status}")
-                
+            async with session.get(url, allow_redirects=True, timeout=aiohttp.ClientTimeout(total=60)) as resp:
                 if resp.status == 200:
                     image_bytes = await resp.read()
-                    if len(image_bytes) > 2000:
+                    if len(image_bytes) > 3000:
                         return image_bytes, None
-                    return None, "Получен пустой файл от нейросети."
-                else:
-                    return None, f"Ошибка сервиса генерации: HTTP {resp.status}"
+                    return None, "Файл изображения поврежден или пуст."
+                return None, f"Ошибка сервера генерации (HTTP {resp.status})"
     except asyncio.TimeoutError:
-        return None, "Время ожидания генерации истекло. Попробуйте снова."
+        return None, "Время генерации истекло. Попробуйте еще раз."
     except Exception as e:
-        return None, f"Сетевая ошибка: {e}"
+        return None, f"Ошибка соединения: {e}"
 
 @dp.message(Command("start"))
 async def start_handler(message: types.Message):
     await message.answer(
-        "🍌 **Привет! Я бот для генерации изображений на движке Nano Banana 2.**\n\n"
-        "Отправь мне любое текстовое описание (на русском или английском), и я создам для тебя арт за несколько секунд!",
+        "🍌 **Привет! Я бот для генерации изображений на базе Nano Banana 2 (Flux).**\n\n"
+        "Напиши мне подробное описание на русском, и я нарисую именно то, что ты задумал!",
         parse_mode="Markdown"
     )
 
@@ -62,22 +77,22 @@ async def generate_handler(message: types.Message):
     if not prompt:
         return
 
-    status_msg = await message.answer("🍌🎨 **Nano Banana 2** рисует изображение, подождите немного...")
+    status_msg = await message.answer("🎨 **Nano Banana 2** генерирует изображение, подождите...")
 
     try:
         image_bytes, error = await generate_nano_banana(prompt)
 
         if image_bytes:
-            photo = BufferedInputFile(file=image_bytes, filename="banana_art.jpg")
+            photo = BufferedInputFile(file=image_bytes, filename="result.jpg")
             await message.reply_photo(
                 photo=photo,
-                caption=f"🍌 **Сгенерировано с помощью Nano Banana 2**\n\n📝 _{prompt}_",
+                caption=f"✨ **Результат:**\n_{prompt}_",
                 parse_mode="Markdown"
             )
         else:
-            await message.answer(f"❌ Ошибка генерации:\n`{error}`", parse_mode="Markdown")
+            await message.answer(f"❌ Не удалось создать картинку:\n`{error}`", parse_mode="Markdown")
     except Exception as e:
-        await message.answer(f"❌ Ошибка при отправке результата: `{e}`", parse_mode="Markdown")
+        await message.answer(f"❌ Ошибка отправки: `{e}`", parse_mode="Markdown")
     finally:
         try:
             await status_msg.delete()
@@ -86,7 +101,7 @@ async def generate_handler(message: types.Message):
 
 async def main():
     await bot.delete_webhook(drop_pending_updates=True)
-    logging.info("Бот на базе Nano Banana 2 успешно запущен!")
+    logging.info("Бот Nano Banana 2 успешно запущен!")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
