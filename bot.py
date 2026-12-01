@@ -14,15 +14,14 @@ bot = Bot(token=TELEGRAM_BOT_TOKEN)
 dp = Dispatcher()
 
 async def request_image_generation(prompt: str) -> tuple[str | None, str | None]:
-    url = "https://ask.chadgpt.ru/api/v1/images/generations"
+    # Официальный рабочий эндпоинт API Chad для генерации изображений
+    url = "https://api.chadgpt.ru/api/image-create"
     headers = {
-        "Authorization": f"Bearer {CHAD_API_KEY}",
         "Content-Type": "application/json"
     }
     payload = {
-        "prompt": prompt,
-        "n": 1,
-        "size": "1024x1024"
+        "api_key": CHAD_API_KEY,
+        "prompt": prompt
     }
 
     try:
@@ -31,7 +30,7 @@ async def request_image_generation(prompt: str) -> tuple[str | None, str | None]
                 url, 
                 json=payload, 
                 headers=headers, 
-                timeout=aiohttp.ClientTimeout(total=45)
+                timeout=aiohttp.ClientTimeout(total=90)
             ) as response:
                 try:
                     data = await response.json()
@@ -42,18 +41,16 @@ async def request_image_generation(prompt: str) -> tuple[str | None, str | None]
                 logging.info(f"API Ответ [{response.status}]: {data}")
 
                 if response.status == 200:
-                    if "data" in data and isinstance(data["data"], list) and len(data["data"]) > 0:
-                        img_url = data["data"][0].get("url") or data["data"][0].get("b64_json")
+                    if data.get("is_success"):
+                        img_url = data.get("image_url") or data.get("url")
                         if img_url:
                             return img_url, None
-
-                    img_url = data.get("image_url") or data.get("url")
-                    if img_url:
-                        return img_url, None
-
-                    return None, f"Не удалось извлечь изображение: {data}"
+                        return None, f"В ответе нет ссылки на изображение: {data}"
+                    else:
+                        err_msg = data.get("error_message") or data.get("message") or str(data)
+                        return None, err_msg
                 else:
-                    err = data.get("error", {}).get("message") or data.get("error_message") or data.get("detail") or str(data)
+                    err = data.get("error_message") or data.get("detail") or data.get("message") or str(data)
                     return None, f"HTTP {response.status}: {err}"
 
     except asyncio.TimeoutError:
