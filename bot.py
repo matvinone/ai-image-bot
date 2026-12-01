@@ -11,14 +11,19 @@ bot = Bot(token=TELEGRAM_BOT_TOKEN)
 dp = Dispatcher()
 
 async def request_image_generation(prompt: str) -> tuple[str | None, str | None]:
-    # Точный рабочий эндпоинт Chad API для генерации изображений
-    url = "https://ask.chadgpt.ru/api/public/flux-image-create"
-    headers = {"Content-Type": "application/json"}
-    payload = {
-        "api_key": CHAD_API_KEY,
-        "prompt": prompt
+    # Актуальный OpenAI-совместимый эндпоинт Chad API
+    url = "https://api.chadgpt.ru/v1/images/generations"
+    headers = {
+        "Authorization": f"Bearer {CHAD_API_KEY}",
+        "Content-Type": "application/json"
     }
-    
+    payload = {
+        "prompt": prompt,
+        "model": "flux-schnell",
+        "n": 1,
+        "size": "1024x1024"
+    }
+
     try:
         async with aiohttp.ClientSession() as session:
             async with session.post(
@@ -27,23 +32,29 @@ async def request_image_generation(prompt: str) -> tuple[str | None, str | None]
                 headers=headers, 
                 timeout=aiohttp.ClientTimeout(total=120)
             ) as response:
-                data = await response.json()
-                print(f"[API Status {response.status}]: {data}")
+                try:
+                    data = await response.json()
+                except Exception:
+                    text_resp = await response.text()
+                    return None, f"Ошибка сервера ({response.status}): {text_resp[:200]}"
                 
+                print(f"[API Status {response.status}]: {data}")
+
                 if response.status == 200:
-                    img_url = (
-                        data.get("image_url") 
-                        or data.get("url") 
-                        or data.get("response") 
-                        or data.get("result")
-                    )
+                    # Разбор стандартного ответа OpenAI API: {"data": [{"url": "..."}]}
+                    if "data" in data and isinstance(data["data"], list) and len(data["data"]) > 0:
+                        img_url = data["data"][0].get("url") or data["data"][0].get("b64_json")
+                        if img_url:
+                            return img_url, None
+                    
+                    # Запасной разбор альтернативных ключей
+                    img_url = data.get("image_url") or data.get("url") or data.get("response")
                     if img_url:
                         return img_url, None
-                    if data.get("is_success") is False:
-                        return None, data.get("error_message") or str(data)
-                    return None, f"Не удалось извлечь изображение: {data}"
+                        
+                    return None, f"Не удалось извлечь изображение из ответа: {data}"
                 else:
-                    error_msg = data.get("error_message") or data.get("message") or data.get("detail") or str(data)
+                    error_msg = data.get("error", {}).get("message") or data.get("error_message") or data.get("detail") or str(data)
                     return None, error_msg
     except Exception as e:
         print(f"Exception: {e}")
