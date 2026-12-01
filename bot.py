@@ -11,13 +11,13 @@ bot = Bot(token=TELEGRAM_BOT_TOKEN)
 dp = Dispatcher()
 
 async def request_image_generation(prompt: str) -> tuple[str | None, str | None]:
-    # Актуальный эндпоинт Chad API для генерации изображений (Flux)
-    url = "https://ask.chadgpt.ru/api/public/flux-image-create"
+    # Актуальный эндпоинт документации Chad API
+    url = "https://ask.chadgpt.ru/api/public/flux-1-schnell/imagine"
     headers = {"Content-Type": "application/json"}
     payload = {
         "api_key": CHAD_API_KEY,
         "prompt": prompt,
-        "steps": 25,
+        "steps": 4,
         "aspect_ratio": "1:1"
     }
     
@@ -27,9 +27,19 @@ async def request_image_generation(prompt: str) -> tuple[str | None, str | None]
                 data = await response.json()
                 print(f"[API Status {response.status}]: {data}")
                 
-                if response.status == 200 and data.get("is_success"):
-                    img_url = data.get("image_url") or data.get("url") or data.get("response")
-                    return img_url, None
+                if response.status == 200:
+                    # Извлекаем ссылку на изображение из ответа
+                    img_url = (
+                        data.get("image_url") 
+                        or data.get("url") 
+                        or data.get("response") 
+                        or data.get("result")
+                    )
+                    if img_url:
+                        return img_url, None
+                    if data.get("is_success") is False:
+                        return None, data.get("error_message") or str(data)
+                    return None, f"Не удалось извлечь URL из ответа: {data}"
                 else:
                     error_msg = data.get("error_message") or data.get("message") or data.get("detail") or str(data)
                     return None, error_msg
@@ -39,7 +49,7 @@ async def request_image_generation(prompt: str) -> tuple[str | None, str | None]
 
 @dp.message(Command("start"))
 async def start_handler(message: types.Message):
-    await message.answer("👋 Привет! Напиши текстовое описание, и я создам картинку.")
+    await message.answer("👋 Привет! Напиши текстовое описание, и я сгенерирую картинку.")
 
 @dp.message()
 async def generate_handler(message: types.Message):
