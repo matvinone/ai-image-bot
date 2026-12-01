@@ -7,17 +7,12 @@ from aiogram.filters import Command
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "9082324468:AAHUJXUbWQgsjPwaCtEyoUn5oTtxkmSSTGc")
 CHAD_API_KEY = os.getenv("CHAD_API_KEY", "chad-25627aaef302e1c8383931e598a0b7ca90842357d3212210db9169653d993720")
 
-if not TELEGRAM_BOT_TOKEN:
-    raise ValueError("Ошибка: Не указан TELEGRAM_BOT_TOKEN!")
-
 bot = Bot(token=TELEGRAM_BOT_TOKEN)
 dp = Dispatcher()
 
-async def request_image_generation(prompt: str) -> str:
+async def request_image_generation(prompt: str) -> tuple[str | None, str | None]:
     url = "https://ask.chadgpt.ru/api/public/image-create"
-    headers = {
-        "Content-Type": "application/json"
-    }
+    headers = {"Content-Type": "application/json"}
     payload = {
         "api_key": CHAD_API_KEY,
         "prompt": prompt,
@@ -27,47 +22,38 @@ async def request_image_generation(prompt: str) -> str:
     
     try:
         async with aiohttp.ClientSession() as session:
-            async with session.post(url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=90)) as response:
-                print(f"[API HTTP статус]: {response.status}")
+            async with session.post(url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=120)) as response:
                 data = await response.json()
-                print(f"[API Ответ]: {data}")
+                print(f"[API Status {response.status}]: {data}")
                 
+                # Проверяем успешность
                 if response.status == 200 and data.get("is_success"):
-                    return data.get("image_url")
+                    img_url = data.get("image_url") or data.get("url") or data.get("response")
+                    return img_url, None
                 else:
-                    error_msg = data.get("error_message") or data
-                    print(f"Ошибка API: {error_msg}")
-                    return None
+                    error_msg = data.get("error_message") or data.get("message") or str(data)
+                    return None, error_msg
     except Exception as e:
-        print(f"Исключение при запросе: {e}")
-        return None
+        print(f"Exception: {e}")
+        return None, str(e)
 
 @dp.message(Command("start"))
 async def start_handler(message: types.Message):
-    await message.answer(
-        "👋 Привет! Напиши мне текстовый запрос, и я сгенерирую для тебя изображение."
-    )
+    await message.answer("👋 Привет! Напиши текстовое описание, и я создам картинку.")
 
 @dp.message()
 async def generate_handler(message: types.Message):
     prompt = message.text.strip()
-    
     if not prompt:
-        await message.answer("Пожалуйста, отправьте текстовое описание.")
         return
 
     status_msg = await message.answer("🎨 Генерирую изображение, пожалуйста, подождите...")
-
-    image_url = await request_image_generation(prompt)
+    image_url, error = await request_image_generation(prompt)
 
     if image_url:
-        await message.reply_photo(
-            photo=image_url,
-            caption=f"✨ **Результат:**\n_{prompt}_",
-            parse_mode="Markdown"
-        )
+        await message.reply_photo(photo=image_url, caption=f"✨ **Результат:**\n_{prompt}_", parse_mode="Markdown")
     else:
-        await message.answer("❌ Не удалось сгенерировать изображение. Проверьте запрос или баланс API.")
+        await message.answer(f"❌ Не удалось сгенерировать изображение.\nПричина: `{error}`", parse_mode="Markdown")
     
     try:
         await status_msg.delete()
@@ -75,9 +61,8 @@ async def generate_handler(message: types.Message):
         pass
 
 async def main():
-    print("Бот запускается...")
     await bot.delete_webhook(drop_pending_updates=True)
-    print("Бот успешно запущен на хостинге!")
+    print("Бот успешно запущен!")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
