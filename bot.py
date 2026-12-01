@@ -4,7 +4,6 @@ import aiohttp
 from aiogram import Bot, Dispatcher, types
 from aiogram.filters import Command
 
-# Получаем ключи из переменных окружения хостинга (или берем значения по умолчанию)
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "9082324468:AAHUJXUbWQgsjPwaCtEyoUn5oTtxkmSSTGc")
 CHAD_API_KEY = os.getenv("CHAD_API_KEY", "chad-25627aaef302e1c8383931e598a0b7ca90842357d3212210db9169653d993720")
 
@@ -14,7 +13,6 @@ if not TELEGRAM_BOT_TOKEN:
 bot = Bot(token=TELEGRAM_BOT_TOKEN)
 dp = Dispatcher()
 
-# Функция запроса генерации изображения к API Chad
 async def request_image_generation(prompt: str) -> str:
     url = "https://ask.chadgpt.ru/api/public/image-create"
     headers = {
@@ -44,14 +42,12 @@ async def request_image_generation(prompt: str) -> str:
         print(f"Исключение при запросе: {e}")
         return None
 
-# Обработчик команды /start
 @dp.message(Command("start"))
 async def start_handler(message: types.Message):
     await message.answer(
         "👋 Привет! Напиши мне текстовый запрос, и я сгенерирую для тебя изображение."
     )
 
-# Обработчик текстовых сообщений
 @dp.message()
 async def generate_handler(message: types.Message):
     prompt = message.text.strip()
