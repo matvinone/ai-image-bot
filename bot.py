@@ -26,7 +26,6 @@ async def request_image_generation(prompt: str) -> tuple[str | None, str | None]
                 data = await response.json()
                 print(f"[API Status {response.status}]: {data}")
                 
-                # Проверяем успешность
                 if response.status == 200 and data.get("is_success"):
                     img_url = data.get("image_url") or data.get("url") or data.get("response")
                     return img_url, None
