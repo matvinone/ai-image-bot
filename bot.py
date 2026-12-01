@@ -14,78 +14,44 @@ bot = Bot(token=TELEGRAM_BOT_TOKEN)
 dp = Dispatcher()
 
 async def request_image_generation(prompt: str) -> tuple[str | None, str | None]:
-    # 1. Попытка через официальный OpenAI-совместимый эндпоинт Chad API (Flux/DALL-E)
-    url_v1 = "https://api.chadgpt.ru/v1/images/generations"
-    headers_v1 = {
-        "Authorization": f"Bearer {CHAD_API_KEY}",
-        "Content-Type": "application/json"
-    }
-    payload_v1 = {
-        "prompt": prompt,
-        "n": 1,
-        "size": "1024x1024"
-    }
-
-    # 2. Попытка через классический эндпоинт Chad API
-    url_classic = "https://api.chadgpt.ru/api/image-create"
-    headers_classic = {"Content-Type": "application/json"}
-    payload_classic = {
+    url = "https://ask.chadgpt.ru/api/public/midjourney/create"
+    headers = {"Content-Type": "application/json"}
+    payload = {
         "api_key": CHAD_API_KEY,
         "prompt": prompt
     }
 
-    async with aiohttp.ClientSession() as session:
-        # Пробуем v1 эндпоинт
-        try:
-            async with session.post(
-                url_v1, 
-                json=payload_v1, 
-                headers=headers_v1, 
-                timeout=aiohttp.ClientTimeout(total=90)
-            ) as resp:
-                text = await resp.text()
-                if "application/json" in resp.headers.get("Content-Type", ""):
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.post(url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=180)) as resp:
+                logging.info(f"Chad API Status: {resp.status}")
+                
+                try:
                     data = await resp.json()
-                    logging.info(f"V1 Response [{resp.status}]: {data}")
-                    if resp.status == 200 and "data" in data and len(data["data"]) > 0:
-                        img_url = data["data"][0].get("url") or data["data"][0].get("b64_json")
-                        if img_url:
-                            return img_url, None
-                    if resp.status != 200:
-                        err = data.get("error", {}).get("message") or data.get("message")
-                        if err:
-                            return None, f"Ошибка API: {err}"
-        except Exception as e:
-            logging.warning(f"V1 error: {e}")
+                except Exception:
+                    raw = await resp.text()
+                    return None, f"Ответ не в формате JSON (HTTP {resp.status}): {raw[:100]}"
 
-        # Пробуем классический эндпоинт
-        try:
-            async with session.post(
-                url_classic, 
-                json=payload_classic, 
-                headers=headers_classic, 
-                timeout=aiohttp.ClientTimeout(total=90)
-            ) as resp:
-                if "application/json" in resp.headers.get("Content-Type", ""):
-                    data = await resp.json()
-                    logging.info(f"Classic Response [{resp.status}]: {data}")
-                    if resp.status == 200 and data.get("is_success"):
-                        img_url = data.get("image_url") or data.get("url")
-                        if img_url:
-                            return img_url, None
+                logging.info(f"Chad API Data: {data}")
+
+                if resp.status == 200:
+                    if data.get("is_success") and data.get("image_url"):
+                        return data.get("image_url"), None
+                    
                     err = data.get("error_message") or data.get("message") or str(data)
-                    return None, f"Ошибка: {err}"
+                    return None, f"Ошибка API: {err}"
                 else:
-                    raw_text = await resp.text()
-                    return None, f"Неожиданный ответ сервера: {raw_text[:120]}"
-        except Exception as e:
-            return None, f"Ошибка подключения: {e}"
+                    err = data.get("error_message") or data.get("detail") or str(data)
+                    return None, f"HTTP {resp.status}: {err}"
 
-    return None, "Не удалось получить ответ от сервиса генерации."
+    except asyncio.TimeoutError:
+        return None, "Превышено время ожидания генерации (таймаут)."
+    except Exception as e:
+        return None, f"Исключение сети: {e}"
 
 @dp.message(Command("start"))
 async def start_handler(message: types.Message):
-    await message.answer("👋 Привет! Напиши мне, какую картинку ты хочешь получить.")
+    await message.answer("👋 Привет! Напиши текстовое описание, и я сгенерирую картинку.")
 
 @dp.message()
 async def generate_handler(message: types.Message):
@@ -93,7 +59,7 @@ async def generate_handler(message: types.Message):
     if not prompt:
         return
 
-    status_msg = await message.answer("🎨 Генерирую изображение, это займет несколько секунд...")
+    status_msg = await message.answer("🎨 Генерирую изображение, пожалуйста, подождите...")
 
     try:
         image_url, error = await request_image_generation(prompt)
@@ -101,7 +67,7 @@ async def generate_handler(message: types.Message):
         if image_url:
             await message.reply_photo(
                 photo=image_url,
-                caption=f"✨ **Результат по запросу:**\n_{prompt}_",
+                caption=f"✨ **Результат:**\n_{prompt}_",
                 parse_mode="Markdown"
             )
         else:
@@ -116,7 +82,7 @@ async def generate_handler(message: types.Message):
 
 async def main():
     await bot.delete_webhook(drop_pending_updates=True)
-    logging.info("Бот запущен!")
+    logging.info("Бот запущен и готов к работе!")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
