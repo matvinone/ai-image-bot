@@ -14,49 +14,76 @@ bot = Bot(token=TELEGRAM_BOT_TOKEN)
 dp = Dispatcher()
 
 async def request_image_generation(prompt: str) -> tuple[str | None, str | None]:
-    # Список актуальных эндпоинтов Chad API
-    endpoints = [
-        "https://api.chadgpt.ru/image-create",
-        "https://api.chadgpt.ru/dalle",
-        "https://api.chadgpt.ru/midjourney"
-    ]
-    
-    headers = {"Content-Type": "application/json"}
-    payload = {
-        "api_key": CHAD_API_KEY,
-        "prompt": prompt
+    headers_bearer = {
+        "Authorization": f"Bearer {CHAD_API_KEY}",
+        "Content-Type": "application/json"
     }
+    
+    headers_json = {
+        "Content-Type": "application/json"
+    }
+
+    # Варианты официальных эндпоинтов Chad
+    configs = [
+        # 1. Официальный Chad Image API (Flux-1-schnell)
+        {
+            "url": "https://ask.chadgpt.ru/api/public/flux-1-schnell/imagine",
+            "headers": headers_json,
+            "payload": {
+                "api_key": CHAD_API_KEY,
+                "prompt": prompt
+            }
+        },
+        # 2. OpenAI-совместимый эндпоинт Chad API v1
+        {
+            "url": "https://ask.chadgpt.ru/api/v1/images/generations",
+            "headers": headers_bearer,
+            "payload": {
+                "prompt": prompt,
+                "model": "flux-1-schnell",
+                "n": 1,
+                "size": "1024x1024"
+            }
+        }
+    ]
 
     last_error = ""
 
     async with aiohttp.ClientSession() as session:
-        for url in endpoints:
+        for cfg in configs:
+            url = cfg["url"]
             try:
-                logging.info(f"Пробуем адрес: {url}")
-                async with session.post(url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=90)) as resp:
-                    logging.info(f"Ответ от {url}: {resp.status}")
+                logging.info(f"Запрос к {url}")
+                async with session.post(url, json=cfg["payload"], headers=cfg["headers"], timeout=aiohttp.ClientTimeout(total=120)) as resp:
+                    logging.info(f"Статус от {url}: {resp.status}")
                     
-                    if resp.status == 200:
+                    try:
                         data = await resp.json()
-                        logging.info(f"JSON: {data}")
-                        
-                        if data.get("is_success") and data.get("image_url"):
-                            return data.get("image_url"), None
-                        elif data.get("image_url"):
+                    except Exception:
+                        text = await resp.text()
+                        logging.warning(f"Не JSON ответ: {text[:100]}")
+                        last_error = f"HTTP {resp.status}: {text[:80]}"
+                        continue
+
+                    logging.info(f"Ответ API: {data}")
+
+                    if resp.status == 200:
+                        # Извлечение ссылки на изображение из ответа
+                        if data.get("image_url"):
                             return data.get("image_url"), None
                         elif data.get("url"):
                             return data.get("url"), None
+                        elif data.get("data") and isinstance(data["data"], list) and len(data["data"]) > 0:
+                            return data["data"][0].get("url"), None
+                        elif data.get("is_success") and data.get("image_url"):
+                            return data.get("image_url"), None
                         else:
                             last_error = data.get("error_message") or str(data)
                     else:
-                        try:
-                            data = await resp.json()
-                            last_error = data.get("error_message") or data.get("detail") or f"HTTP {resp.status}"
-                        except Exception:
-                            text = await resp.text()
-                            last_error = f"HTTP {resp.status}: {text[:80]}"
+                        last_error = data.get("error_message") or data.get("detail") or data.get("message") or f"HTTP {resp.status}"
+
             except Exception as e:
-                logging.warning(f"Ошибка запроса к {url}: {e}")
+                logging.warning(f"Ошибка при обращении к {url}: {e}")
                 last_error = str(e)
 
     return None, last_error
@@ -65,8 +92,8 @@ async def request_image_generation(prompt: str) -> tuple[str | None, str | None]
 async def start_handler(message: types.Message):
     await message.answer(
         "👋 **Привет!**\n\n"
-        "Я бот для генерации изображений через ваш аккаунт Chad AI.\n"
-        "Напишите любой запрос, и я нарисую картинку!",
+        "Я бот для создания изображений через Chad API.\n"
+        "Отправьте мне текстовое описание, и я нарисую картинку.",
         parse_mode="Markdown"
     )
 
@@ -84,7 +111,7 @@ async def generate_handler(message: types.Message):
         if image_url:
             await message.reply_photo(
                 photo=image_url,
-                caption=f"✨ **Результат по запросу:**\n_{prompt}_",
+                caption=f"✨ **Результат:**\n_{prompt}_",
                 parse_mode="Markdown"
             )
         else:
