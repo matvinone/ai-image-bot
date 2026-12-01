@@ -19,12 +19,11 @@ async def request_image_generation(prompt: str) -> tuple[str | None, str | None]
     headers = {"Content-Type": "application/json"}
 
     async with aiohttp.ClientSession() as session:
-        # Шаг 1: Создание задачи на генерацию
+        # Шаг 1: Создание задачи на генерацию (передаем только разрешенные параметры)
         try:
             create_payload = {
                 "api_key": CHAD_API_KEY,
-                "prompt": prompt,
-                "aspect_ratio": "1:1"
+                "prompt": prompt
             }
             logging.info(f"Создаем задачу генерации для: {prompt}")
             async with session.post(create_url, json=create_payload, headers=headers, timeout=aiohttp.ClientTimeout(total=30)) as resp:
