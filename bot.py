@@ -2,6 +2,7 @@ import os
 import asyncio
 import logging
 import random
+import time
 import urllib.parse
 import aiohttp
 from aiogram import Bot, Dispatcher, types
@@ -16,58 +17,75 @@ bot = Bot(token=TELEGRAM_BOT_TOKEN)
 dp = Dispatcher()
 
 async def translate_to_en(text: str) -> str:
-    """Быстрый перевод запроса на английский для точной генерации нейросетью."""
+    """Перевод запроса на английский язык через надежный API."""
     try:
-        url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q={urllib.parse.quote(text)}"
+        url = "https://translate.googleapis.com/translate_a/single"
+        params = {
+            "client": "gtx",
+            "sl": "auto",
+            "tl": "en",
+            "dt": "t",
+            "q": text
+        }
         async with aiohttp.ClientSession() as session:
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=5)) as resp:
+            async with session.get(url, params=params, timeout=aiohttp.ClientTimeout(total=8)) as resp:
                 if resp.status == 200:
                     data = await resp.json()
-                    translated = "".join([segment[0] for segment in data[0] if segment[0]])
-                    return translated
+                    translated = "".join([part[0] for part in data[0] if part[0]])
+                    if translated.strip():
+                        return translated.strip()
     except Exception as e:
-        logging.warning(f"Ошибка перевода, используем исходный текст: {e}")
+        logging.error(f"Ошибка перевода: {e}")
     return text
 
-async def generate_nano_banana(prompt: str) -> tuple[bytes | None, str | None]:
-    # 1. Переводим запрос на английский язык для 100% точности деталей
+async def generate_flux_image(prompt: str) -> tuple[bytes | None, str | None]:
+    # 1. Обязательный перевод запроса
     en_prompt = await translate_to_en(prompt)
-    logging.info(f"Оригинал: {prompt} | Промпт для модели: {en_prompt}")
+    logging.info(f"Оригинальный запрос: {prompt} | Переведенный промпт: {en_prompt}")
 
-    # 2. Генерируем случайный seed для уникальности картинки
-    seed = random.randint(1, 99999999)
-    encoded_prompt = urllib.parse.quote(en_prompt)
+    # 2. Уникальный seed и метка времени для полного сброса кэша
+    seed = random.randint(100000, 999999999)
+    timestamp = int(time.time() * 1000)
 
-    # 3. Запрос к модели Flux / Nano Banana 2 с высоким разрешением и без логотипов
-    url = (
-        f"https://image.pollinations.ai/prompt/{encoded_prompt}"
-        f"?model=flux&width=1024&height=1024&seed={seed}&nologo=true&enhance=true"
-    )
+    # 3. Список независимых провайдеров генерации
+    providers = [
+        # Провайдер 1: Прямой шлюз Flux с уникальным seed и отключенным кэшем
+        f"https://image.pollinations.ai/prompt/{urllib.parse.quote(en_prompt)}?model=flux&seed={seed}&width=1024&height=1024&nologo=true&enhance=false&t={timestamp}",
+        
+        # Провайдер 2: Резервный турбо-шлюз
+        f"https://image.pollinations.ai/prompt/{urllib.parse.quote(en_prompt)}?model=turbo&seed={seed}&width=1024&height=1024&nologo=true&t={timestamp}"
+    ]
 
     headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "Accept": "image/webp,image/apng,image/*,*/*;q=0.8"
+        "User-Agent": f"TelegramBot/{random.randint(100, 999)} (Python aiohttp)",
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+        "Pragma": "no-cache"
     }
 
-    try:
-        async with aiohttp.ClientSession(headers=headers) as session:
-            async with session.get(url, allow_redirects=True, timeout=aiohttp.ClientTimeout(total=60)) as resp:
-                if resp.status == 200:
-                    image_bytes = await resp.read()
-                    if len(image_bytes) > 3000:
-                        return image_bytes, None
-                    return None, "Файл изображения поврежден или пуст."
-                return None, f"Ошибка сервера генерации (HTTP {resp.status})"
-    except asyncio.TimeoutError:
-        return None, "Время генерации истекло. Попробуйте еще раз."
-    except Exception as e:
-        return None, f"Ошибка соединения: {e}"
+    async with aiohttp.ClientSession(headers=headers) as session:
+        for idx, url in enumerate(providers, start=1):
+            try:
+                logging.info(f"Отправка запроса к провайдеру #{idx}...")
+                async with session.get(url, allow_redirects=True, timeout=aiohttp.ClientTimeout(total=50)) as resp:
+                    if resp.status == 200:
+                        content_type = resp.headers.get("Content-Type", "")
+                        image_bytes = await resp.read()
+                        
+                        # Проверяем, что вернулась именно картинка и она не пустая
+                        if len(image_bytes) > 5000 and ("image" in content_type or image_bytes.startswith(b"\xff\xd8") or image_bytes.startswith(b"\x89PNG") or b"WEBP" in image_bytes[:20]):
+                            return image_bytes, None
+                    else:
+                        logging.warning(f"Провайдер #{idx} вернул статус {resp.status}")
+            except Exception as e:
+                logging.warning(f"Ошибка провайдера #{idx}: {e}")
+
+    return None, "Не удалось получить изображение от серверов генерации. Попробуйте еще раз через минуту."
 
 @dp.message(Command("start"))
 async def start_handler(message: types.Message):
     await message.answer(
-        "🍌 **Привет! Я бот для генерации изображений на базе Nano Banana 2 (Flux).**\n\n"
-        "Напиши мне подробное описание на русском, и я нарисую именно то, что ты задумал!",
+        "👋 **Бот для генерации изображений готов к работе!**\n\n"
+        "Напишите любой подробный запрос (например: *Собака лабрадор ловит ртом снежинки на зимней улице*), и я сгенерирую картинку точно по описанию.",
         parse_mode="Markdown"
     )
 
@@ -77,21 +95,22 @@ async def generate_handler(message: types.Message):
     if not prompt:
         return
 
-    status_msg = await message.answer("🎨 **Nano Banana 2** генерирует изображение, подождите...")
+    status_msg = await message.answer("🎨 Генерирую изображение по вашему описанию, пожалуйста, подождите...")
 
     try:
-        image_bytes, error = await generate_nano_banana(prompt)
+        image_bytes, error = await generate_flux_image(prompt)
 
         if image_bytes:
-            photo = BufferedInputFile(file=image_bytes, filename="result.jpg")
+            photo = BufferedInputFile(file=image_bytes, filename="generated.jpg")
             await message.reply_photo(
                 photo=photo,
                 caption=f"✨ **Результат:**\n_{prompt}_",
                 parse_mode="Markdown"
             )
         else:
-            await message.answer(f"❌ Не удалось создать картинку:\n`{error}`", parse_mode="Markdown")
+            await message.answer(f"❌ Ошибка генерации:\n`{error}`", parse_mode="Markdown")
     except Exception as e:
+        logging.error(f"Ошибка отправки фото: {e}")
         await message.answer(f"❌ Ошибка отправки: `{e}`", parse_mode="Markdown")
     finally:
         try:
@@ -101,7 +120,7 @@ async def generate_handler(message: types.Message):
 
 async def main():
     await bot.delete_webhook(drop_pending_updates=True)
-    logging.info("Бот Nano Banana 2 успешно запущен!")
+    logging.info("Бот успешно запущен!")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
