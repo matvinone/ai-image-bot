@@ -11,13 +11,14 @@ bot = Bot(token=TELEGRAM_BOT_TOKEN)
 dp = Dispatcher()
 
 async def request_image_generation(prompt: str) -> tuple[str | None, str | None]:
-    url = "https://ask.chadgpt.ru/api/public/image-create"
+    # Актуальный эндпоинт Chad API для генерации изображений (Flux)
+    url = "https://ask.chadgpt.ru/api/public/flux-image-create"
     headers = {"Content-Type": "application/json"}
     payload = {
         "api_key": CHAD_API_KEY,
         "prompt": prompt,
-        "width": 1024,
-        "height": 1024
+        "steps": 25,
+        "aspect_ratio": "1:1"
     }
     
     try:
@@ -30,7 +31,7 @@ async def request_image_generation(prompt: str) -> tuple[str | None, str | None]
                     img_url = data.get("image_url") or data.get("url") or data.get("response")
                     return img_url, None
                 else:
-                    error_msg = data.get("error_message") or data.get("message") or str(data)
+                    error_msg = data.get("error_message") or data.get("message") or data.get("detail") or str(data)
                     return None, error_msg
     except Exception as e:
         print(f"Exception: {e}")
