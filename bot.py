@@ -15,56 +15,70 @@ bot = Bot(token=TELEGRAM_BOT_TOKEN)
 dp = Dispatcher()
 
 async def translate_to_en(text: str) -> str:
-    """Перевод запроса на английский язык для идеальной передачи деталей в Pro-модель."""
+    """Перевод для лучшего понимания сложных Pro-промптов."""
     try:
         url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q={urllib.parse.quote(text)}"
         async with aiohttp.ClientSession() as session:
             async with session.get(url, timeout=aiohttp.ClientTimeout(total=5)) as resp:
                 if resp.status == 200:
                     data = await resp.json()
-                    translated = "".join([segment[0] for segment in data[0] if segment[0]])
+                    translated = "".join([seg[0] for seg in data[0] if seg[0]])
                     return translated
     except Exception as e:
-        logging.warning(f"Ошибка автоперевода: {e}")
+        logging.warning(f"Ошибка перевода: {e}")
     return text
 
 async def request_image_generation(prompt: str) -> tuple[str | None, str | None]:
-    # Эндпоинты для флагманской Pro-модели (Flux 1 Dev / Pro)
-    create_url = "https://ask.chadgpt.ru/api/v2/public/flux-1-dev/imagine"
+    # Список Pro-моделей по приоритету
+    candidate_endpoints = [
+        "https://ask.chadgpt.ru/api/v2/public/flux-pro/imagine",
+        "https://ask.chadgpt.ru/api/v2/public/midjourney/imagine",
+        "https://ask.chadgpt.ru/api/v2/public/flux-1-schnell/imagine"
+    ]
     check_url = "https://ask.chadgpt.ru/api/v2/public/check"
     headers = {"Content-Type": "application/json"}
 
-    # Улучшаем понимание деталей моделью
     detailed_prompt = await translate_to_en(prompt)
-    logging.info(f"Оригинал: {prompt} | Перевод для Pro-модели: {detailed_prompt}")
+    logging.info(f"Запрос: {prompt} -> Pro-Prompt: {detailed_prompt}")
 
     async with aiohttp.ClientSession() as session:
-        # Шаг 1: Создание задачи в Pro-модели
-        try:
-            create_payload = {
-                "api_key": CHAD_API_KEY,
-                "prompt": detailed_prompt
-            }
-            async with session.post(create_url, json=create_payload, headers=headers, timeout=aiohttp.ClientTimeout(total=30)) as resp:
-                if resp.status != 200:
-                    err_text = await resp.text()
-                    return None, f"Ошибка создания задачи (HTTP {resp.status}): {err_text[:120]}"
-                
-                data = await resp.json()
-                content_id = data.get("content_id")
-                if not content_id:
-                    return None, f"Не получен ID задачи: {data}"
+        content_id = None
+        last_error = ""
 
-        except Exception as e:
-            return None, f"Ошибка при подключении к API: {e}"
+        # Шаг 1: Поиск и запуск на доступном Pro-эндпоинте
+        for url in candidate_endpoints:
+            try:
+                logging.info(f"Пробуем запуск на: {url}")
+                payload = {
+                    "api_key": CHAD_API_KEY,
+                    "prompt": detailed_prompt
+                }
+                async with session.post(url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=20)) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        cid = data.get("content_id")
+                        if cid:
+                            content_id = cid
+                            logging.info(f"Успешный старт на {url}, content_id: {content_id}")
+                            break
+                    elif resp.status == 404:
+                        continue
+                    else:
+                        err_text = await resp.text()
+                        last_error = f"HTTP {resp.status}: {err_text[:100]}"
+            except Exception as e:
+                last_error = str(e)
 
-        # Шаг 2: Ожидание готовности (Pro-генерация обычно занимает 8–18 секунд)
+        if not content_id:
+            return None, last_error or "Не удалось запустить задачу генерации."
+
+        # Шаг 2: Ожидание готовности
         check_payload = {
             "api_key": CHAD_API_KEY,
             "content_id": content_id
         }
 
-        for attempt in range(1, 45):
+        for attempt in range(1, 40):
             await asyncio.sleep(2)
             try:
                 async with session.post(check_url, json=check_payload, headers=headers, timeout=aiohttp.ClientTimeout(total=20)) as resp:
@@ -76,21 +90,21 @@ async def request_image_generation(prompt: str) -> tuple[str | None, str | None]
                             output = status_data.get("output", [])
                             if output and len(output) > 0:
                                 return output[0], None
-                            return None, "Генерация завершена, но список файлов пуст."
+                            return None, "Генерация завершена, но нет ссылки на файл."
                         
                         elif status == "failed":
-                            err_msg = status_data.get("error") or status_data.get("message") or "Сбой при рендеринге."
+                            err_msg = status_data.get("error") or status_data.get("message") or "Ошибка рендеринга."
                             return None, str(err_msg)
             except Exception as e:
                 logging.warning(f"Ошибка проверки статуса: {e}")
 
-        return None, "Превышено время ожидания готовности изображения."
+        return None, "Превышено время ожидания готовности (80 сек)."
 
 @dp.message(Command("start"))
 async def start_handler(message: types.Message):
     await message.answer(
-        "🍌 **Привет! Я бот для генерации изображений на движке Nano Banana Pro (Flux Dev).**\n\n"
-        "Отправьте мне любое подробное описание на русском языке, и я сгенерирую арт с максимальной детализацией!",
+        "🍌 **Привет! Я бот на движке Nano Banana Pro.**\n\n"
+        "Отправьте мне любое текстовое описание, и я сгенерирую детализированное изображение!",
         parse_mode="Markdown"
     )
 
@@ -100,7 +114,7 @@ async def generate_handler(message: types.Message):
     if not prompt:
         return
 
-    status_msg = await message.answer("🍌🎨 **Nano Banana Pro** создаёт изображение в высоком качестве, пожалуйста, подождите...")
+    status_msg = await message.answer("🍌🎨 **Nano Banana Pro** генерирует изображение в высоком качестве, подождите...")
 
     try:
         image_url, error = await request_image_generation(prompt)
@@ -123,7 +137,7 @@ async def generate_handler(message: types.Message):
 
 async def main():
     await bot.delete_webhook(drop_pending_updates=True)
-    logging.info("Бот на базе Nano Banana Pro успешно запущен!")
+    logging.info("Бот Nano Banana Pro запущен!")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
