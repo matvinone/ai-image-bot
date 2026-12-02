@@ -2,7 +2,7 @@ import os
 import asyncio
 import logging
 import aiohttp
-from aiogram import Bot, Dispatcher, types
+from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
 
 logging.basicConfig(level=logging.INFO)
@@ -13,37 +13,45 @@ CHAD_API_KEY = os.getenv("CHAD_API_KEY", "chad-25627aaef302e1c8383931e598a0b7ca9
 bot = Bot(token=TELEGRAM_BOT_TOKEN)
 dp = Dispatcher()
 
-async def generate_nano_banana_pro(prompt: str) -> tuple[str | None, str | None]:
+async def process_nano_banana_image(prompt: str, image_url: str | None = None) -> tuple[str | None, str | None]:
+    """
+    Генерация нового изображения или изменение существующего (image-to-image).
+    """
     create_url = "https://ask.chadgpt.ru/api/v2/public/flux-1-schnell/imagine"
     check_url = "https://ask.chadgpt.ru/api/v2/public/check"
     headers = {"Content-Type": "application/json"}
 
+    create_payload = {
+        "api_key": CHAD_API_KEY,
+        "prompt": prompt
+    }
+
+    # Если передано изображение для изменения
+    if image_url:
+        create_payload["image_url"] = image_url
+
     async with aiohttp.ClientSession() as session:
-        # 1. Создание задачи генерации на русском языке
+        # 1. Создание задачи
         try:
-            create_payload = {
-                "api_key": CHAD_API_KEY,
-                "prompt": prompt
-            }
-            async with session.post(create_url, json=create_payload, headers=headers, timeout=aiohttp.ClientTimeout(total=20)) as resp:
+            async with session.post(create_url, json=create_payload, headers=headers, timeout=aiohttp.ClientTimeout(total=25)) as resp:
                 if resp.status != 200:
                     err_text = await resp.text()
-                    return None, f"Ошибка создания задачи (HTTP {resp.status}): {err_text[:100]}"
+                    return None, f"Ошибка создания задачи (HTTP {resp.status}): {err_text[:120]}"
                 
                 data = await resp.json()
                 content_id = data.get("content_id")
                 if not content_id:
                     return None, "API не вернул идентификатор задачи."
         except Exception as e:
-            return None, f"Сетевая ошибка при создании: {e}"
+            return None, f"Ошибка соединения: {e}"
 
-        # 2. Ожидание результата генерации
+        # 2. Ожидание готовности результата
         check_payload = {
             "api_key": CHAD_API_KEY,
             "content_id": content_id
         }
 
-        for _ in range(30):
+        for _ in range(35):
             await asyncio.sleep(2)
             try:
                 async with session.post(check_url, json=check_payload, headers=headers, timeout=aiohttp.ClientTimeout(total=15)) as resp:
@@ -68,32 +76,73 @@ async def generate_nano_banana_pro(prompt: str) -> tuple[str | None, str | None]
 @dp.message(Command("start"))
 async def start_handler(message: types.Message):
     await message.answer(
-        "🍌 **Привет! Я бот для генерации изображений Nano Banana Pro.**\n\n"
-        "Напишите мне любое описание на русском языке, и я сгенерирую картинку!",
+        "🍌 **Привет! Я бот Nano Banana Pro для создания и изменения изображений.**\n\n"
+        "✨ **Что я умею:**\n"
+        "1. **Генерация с нуля:** просто отправьте текстовое описание.\n"
+        "2. **Изменение картинок:** отправьте мне фото и в подписи (caption) напишите, как его изменить "
+        "(например: _«сделай в стиле киберпанк»_ или _«добавь снег и новогоднюю шапку»_).",
         parse_mode="Markdown"
     )
 
-@dp.message()
-async def generate_handler(message: types.Message):
-    prompt = message.text.strip()
+# Обработчик изображений (редактирование фото)
+@dp.message(F.photo)
+async def photo_modify_handler(message: types.Message):
+    prompt = message.caption.strip() if message.caption else ""
     if not prompt:
+        await message.reply(
+            "⚠️ Пожалуйста, отправьте фото **с подписью**, где указано, что нужно изменить.\n\n"
+            "Пример: отправьте фото и подпишите: _«перерисуй в стиле аниме»_."
+        )
+        return
+
+    status_msg = await message.reply("🍌🎨 **Nano Banana Pro** обрабатывает ваше фото, подождите...")
+
+    try:
+        # Получаем прямую ссылку на фото через сервер Telegram
+        photo = message.photo[-1]
+        file_info = await bot.get_file(photo.file_id)
+        telegram_file_url = f"https://api.telegram.org/file/bot{TELEGRAM_BOT_TOKEN}/{file_info.file_path}"
+
+        result_url, error = await process_nano_banana_image(prompt, image_url=telegram_file_url)
+
+        if result_url:
+            await message.reply_photo(
+                photo=result_url,
+                caption=f"🍌 **Nano Banana Pro (Изменение)**\n\n✨ _{prompt}_",
+                parse_mode="Markdown"
+            )
+        else:
+            await message.answer(f"❌ Ошибка обработки изображения:\n`{error}`", parse_mode="Markdown")
+    except Exception as e:
+        await message.answer(f"❌ Ошибка: `{e}`", parse_mode="Markdown")
+    finally:
+        try:
+            await status_msg.delete()
+        except Exception:
+            pass
+
+# Обработчик обычного текста (генерация с нуля)
+@dp.message(F.text)
+async def generate_text_handler(message: types.Message):
+    prompt = message.text.strip()
+    if not prompt or prompt.startswith("/"):
         return
 
     status_msg = await message.answer("🍌🎨 **Nano Banana Pro** генерирует изображение, подождите...")
 
     try:
-        image_url, error = await generate_nano_banana_pro(prompt)
+        result_url, error = await process_nano_banana_image(prompt)
 
-        if image_url:
+        if result_url:
             await message.reply_photo(
-                photo=image_url,
+                photo=result_url,
                 caption=f"🍌 **Nano Banana Pro**\n\n✨ _{prompt}_",
                 parse_mode="Markdown"
             )
         else:
             await message.answer(f"❌ Ошибка генерации:\n`{error}`", parse_mode="Markdown")
     except Exception as e:
-        await message.answer(f"❌ Ошибка отправки фото: `{e}`", parse_mode="Markdown")
+        await message.answer(f"❌ Ошибка: `{e}`", parse_mode="Markdown")
     finally:
         try:
             await status_msg.delete()
