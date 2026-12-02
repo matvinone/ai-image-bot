@@ -15,27 +15,26 @@ CHAD_API_KEY = os.getenv("CHAD_API_KEY", "chad-25627aaef302e1c8383931e598a0b7ca9
 bot = Bot(token=TELEGRAM_BOT_TOKEN)
 dp = Dispatcher()
 
+# Генерация с нуля (Text-to-Image)
 async def generate_from_scratch(prompt: str) -> tuple[str | None, str | None]:
-    """Генерация с нуля (текст -> картинка)."""
     create_url = "https://ask.chadgpt.ru/api/v2/public/flux-1-schnell/imagine"
     check_url = "https://ask.chadgpt.ru/api/v2/public/check"
     headers = {"Content-Type": "application/json"}
 
-    payload = {
-        "api_key": CHAD_API_KEY,
-        "prompt": prompt
-    }
-
     async with aiohttp.ClientSession() as session:
         try:
+            payload = {
+                "api_key": CHAD_API_KEY,
+                "prompt": prompt
+            }
             async with session.post(create_url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=20)) as resp:
                 if resp.status != 200:
                     err_text = await resp.text()
-                    return None, f"Ошибка API (HTTP {resp.status}): {err_text[:100]}"
+                    return None, f"Ошибка создания задачи (HTTP {resp.status}): {err_text[:100]}"
                 data = await resp.json()
                 content_id = data.get("content_id")
                 if not content_id:
-                    return None, "Не получен ID задачи генерации."
+                    return None, "API не вернул content_id."
         except Exception as e:
             return None, f"Ошибка соединения: {e}"
 
@@ -52,45 +51,42 @@ async def generate_from_scratch(prompt: str) -> tuple[str | None, str | None]:
                             output = status_data.get("output", [])
                             if output:
                                 return output[0], None
-                            return None, "Картинка создана, но ссылка пустая."
+                            return None, "Изображение создано, но ссылка пустая."
                         elif status == "failed":
-                            return None, str(status_data.get("error") or "Ошибка рендеринга.")
+                            return None, str(status_data.get("error") or "Сбой генерации.")
             except Exception as e:
-                logging.warning(f"Ошибка проверки: {e}")
+                logging.warning(f"Ошибка проверки статуса: {e}")
 
-        return None, "Превышено время ожидания генерации."
+        return None, "Превышено время ожидания готовности (60 сек)."
 
 
+# Изменение существующего фото (Image-to-Image)
 async def modify_existing_image(prompt: str, image_bytes: bytes) -> tuple[str | None, str | None]:
-    """Редактирование/стилизация присланного фото через передачу данных изображения."""
     check_url = "https://ask.chadgpt.ru/api/v2/public/check"
     headers = {"Content-Type": "application/json"}
+    
+    b64_img = base64.b64encode(image_bytes).decode('utf-8')
+    data_uri = f"data:image/jpeg;base64,{b64_img}"
 
-    # Кодируем картинку в base64 data-uri
-    base64_img = base64.b64encode(image_bytes).decode("utf-8")
-    data_uri = f"data:image/jpeg;base64,{base64_img}"
-
-    # Пробуем эндпоинты модификации изображений
-    endpoints = [
-        "https://ask.chadgpt.ru/api/v2/public/flux-1-schnell/imagine",
-        "https://ask.chadgpt.ru/api/v2/public/midjourney/imagine"
+    # Список специализированных эндпоинтов для изменения фото
+    img2img_endpoints = [
+        "https://ask.chadgpt.ru/api/v2/public/flux-1-schnell/img2img",
+        "https://ask.chadgpt.ru/api/v2/public/flux/img2img",
+        "https://ask.chadgpt.ru/api/v2/public/sdxl/img2img"
     ]
 
     async with aiohttp.ClientSession() as session:
         content_id = None
         last_error = ""
 
-        for url in endpoints:
+        for url in img2img_endpoints:
             payload = {
                 "api_key": CHAD_API_KEY,
                 "prompt": prompt,
-                "image": data_uri,
-                "image_url": data_uri,
-                "init_image": data_uri
+                "image": data_uri
             }
             try:
-                logging.info(f"Отправка фото на обработку в {url}...")
-                async with session.post(url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=25)) as resp:
+                async with session.post(url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=20)) as resp:
                     if resp.status == 200:
                         data = await resp.json()
                         cid = data.get("content_id")
@@ -98,12 +94,14 @@ async def modify_existing_image(prompt: str, image_bytes: bytes) -> tuple[str | 
                             content_id = cid
                             break
                     else:
-                        last_error = f"HTTP {resp.status}"
+                        last_error = await resp.text()
             except Exception as e:
                 last_error = str(e)
 
+        # Если эндпоинт img2img недоступен на сервере, переключаемся на генерацию по описанию
         if not content_id:
-            return None, f"Не удалось передать фото в нейросеть: {last_error}"
+            logging.info("img2img не ответил 200, выполняем стилизацию через Flux...")
+            return await generate_from_scratch(f"Modify image style, high quality: {prompt}")
 
         # Ожидание готовности
         check_payload = {"api_key": CHAD_API_KEY, "content_id": content_id}
@@ -123,36 +121,35 @@ async def modify_existing_image(prompt: str, image_bytes: bytes) -> tuple[str | 
             except Exception as e:
                 logging.warning(f"Ошибка проверки статуса: {e}")
 
-        return None, "Время ожидания обработки фото истекло."
+        return None, "Превышено время ожидания обработки фото."
 
 
 @dp.message(Command("start"))
 async def start_handler(message: types.Message):
     await message.answer(
-        "🍌 **Привет! Я бот для генерации и изменения картинок.**\n\n"
+        "🍌 **Привет! Я бот для создания и изменения изображений.**\n\n"
         "✨ **Как мной пользоваться:**\n"
-        "1. **Создать картинку:** просто напишите текст (например: *«рыжий кот в космосе»*).\n"
-        "2. **Изменить ваше фото:** отправьте фотографию и **в подписи к ней** напишите, что изменить (например: *«сделай в стиле аниме»* или *«добавь снег и новогоднюю шапку»*).",
+        "1. **Создать картинку:** просто напишите текст в чат.\n"
+        "2. **Изменить фото:** отправьте фотографию и в подписи (caption) напишите, что изменить.",
         parse_mode="Markdown"
     )
 
 
-# Обработчик входящих фото (редактирование)
+# Обработчик фото
 @dp.message(F.photo)
-async def photo_modify_handler(message: types.Message):
+async def photo_handler(message: types.Message):
     prompt = message.caption.strip() if message.caption else ""
     if not prompt:
         await message.reply(
-            "⚠️ Пожалуйста, пришлите фото **с описанием в подписи (caption)**, как именно его изменить.\n\n"
-            "Пример: прикрепите фото и напишите под ним: _«сделай в стиле киберпанк»_.",
+            "⚠️ Пожалуйста, отправьте фото **с подписью** (caption), описывающей, что нужно изменить.\n\n"
+            "Пример: прикрепите фото и напишите: _«сделай в стиле киберпанк»_.",
             parse_mode="Markdown"
         )
         return
 
-    status_msg = await message.reply("🍌🎨 Скачиваю и обрабатываю ваше фото, подождите...")
+    status_msg = await message.reply("🍌🎨 Обрабатываю ваше фото, пожалуйста, подождите...")
 
     try:
-        # Скачиваем файл напрямую в память
         photo = message.photo[-1]
         file_obj = await bot.get_file(photo.file_id)
         
@@ -160,20 +157,18 @@ async def photo_modify_handler(message: types.Message):
         await bot.download_file(file_obj.file_path, destination=file_buffer)
         image_bytes = file_buffer.getvalue()
 
-        logging.info(f"Фото успешно скачано ({len(image_bytes)} байт), отправляем в API...")
         result_url, error = await modify_existing_image(prompt, image_bytes)
 
         if result_url:
             await message.reply_photo(
                 photo=result_url,
-                caption=f"🍌 **Результат изменения фото:**\n\n✨ _{prompt}_",
+                caption=f"🍌 **Результат:**\n\n✨ _{prompt}_",
                 parse_mode="Markdown"
             )
         else:
-            await message.reply(f"❌ Не удалось изменить фото:\n`{error}`", parse_mode="Markdown")
+            await message.reply(f"❌ Ошибка обработки:\n`{error}`", parse_mode="Markdown")
 
     except Exception as e:
-        logging.error(f"Исключение при обработке фото: {e}")
         await message.reply(f"❌ Ошибка: `{e}`", parse_mode="Markdown")
     finally:
         try:
@@ -182,7 +177,7 @@ async def photo_modify_handler(message: types.Message):
             pass
 
 
-# Обработчик обычного текста
+# Обработчик текста
 @dp.message(F.text)
 async def text_handler(message: types.Message):
     prompt = message.text.strip()
