@@ -19,16 +19,20 @@ async def request_image_generation(prompt: str) -> tuple[str | None, str | None]
     headers = {"Content-Type": "application/json"}
 
     async with aiohttp.ClientSession() as session:
-        # Шаг 1: Создание задачи (передаем только api_key и prompt)
+        # Шаг 1: Создание задачи
         try:
+            # Передаются только api_key и prompt — без лишних параметров
             create_payload = {
                 "api_key": CHAD_API_KEY,
                 "prompt": prompt
             }
+            logging.info(f"Создаем задачу генерации для: {prompt}")
+            
             async with session.post(create_url, json=create_payload, headers=headers, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                resp_text = await resp.text()
                 if resp.status != 200:
-                    err_text = await resp.text()
-                    return None, f"Ошибка API (HTTP {resp.status}): {err_text}"
+                    logging.error(f"Ошибка API (HTTP {resp.status}): {resp_text}")
+                    return None, f"Ошибка создания задачи (HTTP {resp.status}): {resp_text[:150]}"
                 
                 data = await resp.json()
                 content_id = data.get("content_id")
@@ -36,48 +40,49 @@ async def request_image_generation(prompt: str) -> tuple[str | None, str | None]
                     return None, f"Не получен ID задачи: {data}"
 
         except Exception as e:
-            return None, f"Сетевая ошибка: {e}"
+            return None, f"Ошибка сети при обращении к API: {e}"
 
-        # Шаг 2: Проверка готовности задачи
+        # Шаг 2: Проверка статуса выполнения
         check_payload = {
             "api_key": CHAD_API_KEY,
             "content_id": content_id
         }
 
-        for _ in range(30):
+        for attempt in range(1, 31):
             await asyncio.sleep(2)
             try:
-                async with session.post(check_url, json=check_payload, headers=headers, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                logging.info(f"Проверка #{attempt} (content_id={content_id})")
+                async with session.post(check_url, json=check_payload, headers=headers, timeout=aiohttp.ClientTimeout(total=20)) as resp:
                     if resp.status == 200:
                         status_data = await resp.json()
                         status = status_data.get("status")
 
                         if status == "completed":
                             output = status_data.get("output", [])
-                            if output:
+                            if output and len(output) > 0:
                                 return output[0], None
-                            return None, "Генерация завершена, но ссылка отсутствует."
+                            return None, "Генерация завершена, но результат отсутствует."
                         
                         elif status == "failed":
-                            err_msg = status_data.get("error") or status_data.get("message") or "Ошибка генерации."
+                            err_msg = status_data.get("error") or status_data.get("message") or "Генерация завершилась ошибкой."
                             return None, str(err_msg)
             except Exception as e:
                 logging.warning(f"Ошибка проверки статуса: {e}")
 
-        return None, "Время ожидания истекло (60 сек)."
+        return None, "Превышено время ожидания генерации."
 
 @dp.message(Command("start"))
 async def start_handler(message: types.Message):
     await message.answer(
         "👋 **Привет!**\n\n"
-        "Отправьте мне любое текстовое описание, и я сгенерирую изображение.",
+        "Отправьте текстовое описание, и я сгенерирую изображение.",
         parse_mode="Markdown"
     )
 
 @dp.message()
 async def generate_handler(message: types.Message):
-    prompt = message.text.strip()
-    if not prompt:
+    prompt = message.text.strip() if message.text else ""
+    if not prompt or prompt.startswith("/"):
         return
 
     status_msg = await message.answer("🎨 Генерирую изображение, пожалуйста, подождите...")
@@ -86,16 +91,15 @@ async def generate_handler(message: types.Message):
         image_url, error = await request_image_generation(prompt)
 
         if image_url:
-            safe_prompt = prompt if len(prompt) <= 800 else prompt[:797] + "..."
             await message.reply_photo(
                 photo=image_url,
-                caption=f"✨ **Результат:**\n_{safe_prompt}_",
+                caption=f"✨ **Результат:**\n_{prompt}_",
                 parse_mode="Markdown"
             )
         else:
-            await message.reply(f"❌ {error}")
+            await message.answer(f"❌ Ошибка генерации:\n`{error}`", parse_mode="Markdown")
     except Exception as e:
-        await message.reply(f"❌ Ошибка отправки: `{e}`", parse_mode="Markdown")
+        await message.answer(f"❌ Не удалось отправить результат: `{e}`", parse_mode="Markdown")
     finally:
         try:
             await status_msg.delete()
@@ -104,7 +108,7 @@ async def generate_handler(message: types.Message):
 
 async def main():
     await bot.delete_webhook(drop_pending_updates=True)
-    logging.info("Бот успешно запущен!")
+    logging.info("Бот запущен!")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
