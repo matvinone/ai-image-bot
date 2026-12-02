@@ -1,9 +1,9 @@
 import os
 import io
-import asyncio
-import logging
-import random
 import time
+import random
+import logging
+import asyncio
 import urllib.parse
 import aiohttp
 from aiogram import Bot, Dispatcher, types, F
@@ -18,25 +18,30 @@ bot = Bot(token=TELEGRAM_BOT_TOKEN)
 dp = Dispatcher()
 
 async def translate_to_en(text: str) -> str:
-    """Перевод промпта на английский для точной обработки нейросетью."""
+    """Перевод запроса на английский для точной работы нейросети."""
     try:
-        url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q={urllib.parse.quote(text)}"
+        url = "https://translate.googleapis.com/translate_a/single"
+        params = {"client": "gtx", "sl": "auto", "tl": "en", "dt": "t", "q": text}
         async with aiohttp.ClientSession() as session:
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=5)) as resp:
+            async with session.get(url, params=params, timeout=aiohttp.ClientTimeout(total=5)) as resp:
                 if resp.status == 200:
                     data = await resp.json()
-                    return "".join([segment[0] for segment in data[0] if segment[0]])
+                    translated = "".join([part[0] for part in data[0] if part[0]])
+                    if translated.strip():
+                        return translated.strip()
     except Exception as e:
         logging.warning(f"Ошибка перевода: {e}")
     return text
 
 async def upload_temp_image(image_bytes: bytes) -> str | None:
-    """Загрузка изображения на временный публичный хостинг для передачи в AI-пайплайн."""
+    """Загрузка исходного фото во временный хостинг для передачи в AI."""
+    # Вариант 1: tmpfiles.org
     try:
+        url = "https://tmpfiles.org/api/v1/upload"
         data = aiohttp.FormData()
-        data.add_field('file', image_bytes, filename='input.jpg', content_type='image/jpeg')
+        data.add_field("file", image_bytes, filename="input.jpg", content_type="image/jpeg")
         async with aiohttp.ClientSession() as session:
-            async with session.post("https://tmpfiles.org/api/v1/upload", data=data, timeout=aiohttp.ClientTimeout(total=20)) as resp:
+            async with session.post(url, data=data, timeout=aiohttp.ClientTimeout(total=12)) as resp:
                 if resp.status == 200:
                     res = await resp.json()
                     raw_url = res.get("data", {}).get("url")
@@ -45,34 +50,34 @@ async def upload_temp_image(image_bytes: bytes) -> str | None:
     except Exception as e:
         logging.warning(f"Ошибка tmpfiles: {e}")
 
-    # Резервный хостинг Catbox
+    # Вариант 2: catbox.moe (запасной)
     try:
+        url = "https://catbox.moe/user/api.php"
         data = aiohttp.FormData()
-        data.add_field('reqtype', 'fileupload')
-        data.add_field('fileToUpload', image_bytes, filename='input.jpg', content_type='image/jpeg')
+        data.add_field("reqtype", "fileupload")
+        data.add_field("fileToUpload", image_bytes, filename="input.jpg", content_type="image/jpeg")
         async with aiohttp.ClientSession() as session:
-            async with session.post("https://catbox.moe/user/api.php", data=data, timeout=aiohttp.ClientTimeout(total=20)) as resp:
+            async with session.post(url, data=data, timeout=aiohttp.ClientTimeout(total=12)) as resp:
                 if resp.status == 200:
-                    url = await resp.text()
-                    if url.startswith("http"):
-                        return url.strip()
+                    text_url = await resp.text()
+                    if text_url.startswith("http"):
+                        return text_url.strip()
     except Exception as e:
         logging.warning(f"Ошибка catbox: {e}")
         
     return None
 
 async def process_image_to_image(prompt: str, image_bytes: bytes) -> tuple[bytes | None, str | None]:
-    """Редактирование существующего фото с сохранением контекста."""
+    """Редактирование присланного изображения."""
     img_url = await upload_temp_image(image_bytes)
     if not img_url:
-        return None, "Не удалось загрузить исходное фото для обработки."
+        return None, "Не удалось временно разместить фото для обработки нейросетью."
 
     en_prompt = await translate_to_en(prompt)
     seed = random.randint(100000, 999999999)
     encoded_prompt = urllib.parse.quote(en_prompt)
     encoded_img = urllib.parse.quote(img_url)
 
-    # Параметры Image-to-Image с передачей исходника
     url = (
         f"https://image.pollinations.ai/prompt/{encoded_prompt}"
         f"?image={encoded_img}&model=flux-realism&seed={seed}&width=1024&height=1024&nologo=true"
@@ -92,12 +97,12 @@ async def process_image_to_image(prompt: str, image_bytes: bytes) -> tuple[bytes
                         return data, None
                 return None, f"Ошибка сервиса генерации (HTTP {resp.status})"
     except asyncio.TimeoutError:
-        return None, "Таймаут обработки изображения. Попробуйте еще раз."
+        return None, "Превышено время ожидания ответа нейросети."
     except Exception as e:
         return None, f"Ошибка сети: {e}"
 
 async def generate_text_to_image(prompt: str) -> tuple[bytes | None, str | None]:
-    """Генерация с нуля по тексту."""
+    """Создание картинки с нуля по тексту."""
     en_prompt = await translate_to_en(prompt)
     seed = random.randint(100000, 999999999)
     encoded_prompt = urllib.parse.quote(en_prompt)
@@ -127,8 +132,9 @@ async def generate_text_to_image(prompt: str) -> tuple[bytes | None, str | None]
 async def start_handler(message: types.Message):
     await message.answer(
         "👋 **Бот готов к работе!**\n\n"
-        "• **Создать картинку:** отправьте текст описания.\n"
-        "• **Изменить фото:** прикрепите фото и напишите в подписи, что изменить или добавить.",
+        "✨ **Возможности:**\n"
+        "1. **Создание картинки:** просто напишите текст в чат.\n"
+        "2. **Изменение фото:** отправьте фото с комментарием в подписи (например: *«сделай в стиле аниме»* или *«добавь снег вокруг»*).",
         parse_mode="Markdown"
     )
 
@@ -136,10 +142,10 @@ async def start_handler(message: types.Message):
 async def photo_handler(message: types.Message):
     prompt = message.caption.strip() if message.caption else ""
     if not prompt:
-        await message.reply("⚠️ Напишите в подписи к фото, что именно нужно изменить или добавить.")
+        await message.reply("⚠️ Напишите в подписи к фото (caption), что именно нужно изменить.")
         return
 
-    status_msg = await message.reply("🎨 Изменяю ваше фото, подождите...")
+    status_msg = await message.reply("🎨 Обрабатываю ваше фото, пожалуйста, подождите...")
 
     try:
         photo = message.photo[-1]
@@ -155,7 +161,7 @@ async def photo_handler(message: types.Message):
             photo_file = BufferedInputFile(file=result_bytes, filename="modified.jpg")
             await message.reply_photo(
                 photo=photo_file,
-                caption=f"✨ **Результат обработки:**\n_{prompt}_",
+                caption=f"✨ **Результат изменения фото:**\n_{prompt}_",
                 parse_mode="Markdown"
             )
         else:
@@ -198,7 +204,3 @@ async def text_handler(message: types.Message):
 
 async def main():
     await bot.delete_webhook(drop_pending_updates=True)
-    logging.info("Бот запущен!")
-    await dp.start_polling(bot)
-
-if __name__ == "__main__":
