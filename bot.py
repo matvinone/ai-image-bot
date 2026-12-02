@@ -1,50 +1,46 @@
 import os
 import asyncio
 import logging
+import urllib.parse
 import aiohttp
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, BufferedInputFile
 
 logging.basicConfig(level=logging.INFO)
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "9082324468:AAHUJXUbWQgsjPwaCtEyoUn5oTtxkmSSTGc")
-CHAD_API_KEY = os.getenv("CHAD_API_KEY", "chad-25627aaef302e1c8383931e598a0b7ca90842357d3212210db9169653d993720")
 
 bot = Bot(token=TELEGRAM_BOT_TOKEN)
 dp = Dispatcher()
 
-# Хранилище настроек пользователей
+# Настройки пользователя по умолчанию
 user_settings: dict[int, dict] = {}
 
 DEFAULT_SETTINGS = {
-    "model": "midjourney",  # midjourney, flux, dalle
-    "ratio": "1:1",         # 1:1, 16:9, 9:16, 4:3, 3:4
-    "style": "none"         # none, realistic, cinematic, anime, 3d, digital
+    "model": "flux",        # flux, turbo, realistic
+    "ratio": "1:1",         # 1:1, 16:9, 9:16, 4:3
+    "style": "none"         # none, photo, anime, cinematic
 }
 
 MODEL_NAMES = {
-    "midjourney": "🎨 Midjourney v6",
-    "flux": "⚡ FLUX",
-    "dalle": "🤖 DALL-E 3"
+    "flux": "⚡ Flux Schnell (высокая точность)",
+    "turbo": "🚀 Turbo Fast (мгновенно)",
+    "realistic": "📸 Realism Pro (фотореализм)"
 }
 
 STYLE_NAMES = {
-    "none": "Обычный",
-    "realistic": "📷 Фотореализм",
-    "cinematic": "🎬 Кино",
-    "anime": "🌸 Аниме",
-    "3d": "🧊 3D Render",
-    "digital": "🖌️ Digital Art"
+    "none": "Стандартный",
+    "photo": "Реалистичное фото",
+    "anime": "Аниме / Арт",
+    "cinematic": "Кинематографичный"
 }
 
 STYLE_PROMPTS = {
     "none": "",
-    "realistic": ", ultra realistic 8k photo, highly detailed, professional photography, studio lighting",
-    "cinematic": ", cinematic lighting, dramatic atmosphere, movie still, 8k resolution, photorealistic",
-    "anime": ", anime style, studio ghibli, makoto shinkai aesthetic, vivid colors, highly detailed",
-    "3d": ", 3d render, octane render, unreal engine 5, ray tracing, ultra detailed",
-    "digital": ", digital art, concept art, fantasy illustration, masterpiece, sharp focus"
+    "photo": ", professional 8k photograph, highly detailed, realistic lighting, 35mm lens, sharp focus",
+    "anime": ", vibrant anime style, detailed digital art, makoto shinkai aesthetic, vivid colors",
+    "cinematic": ", cinematic lighting, dramatic atmosphere, movie still, unreal engine 5 render, depth of field"
 }
 
 def get_user_config(user_id: int) -> dict:
@@ -55,114 +51,122 @@ def get_user_config(user_id: int) -> dict:
 def build_settings_keyboard(user_id: int) -> InlineKeyboardMarkup:
     cfg = get_user_config(user_id)
     
-    kb = [
-        # Выбор модели
-        [InlineKeyboardButton(text="🧠 Выберите нейросеть:", callback_data="none")],
-        [
-            InlineKeyboardButton(
-                text=f"{'✅ ' if cfg['model'] == 'midjourney' else ''}Midjourney v6",
-                callback_data="set_model:midjourney"
-            ),
-            InlineKeyboardButton(
-                text=f"{'✅ ' if cfg['model'] == 'flux' else ''}FLUX",
-                callback_data="set_model:flux"
-            ),
-            InlineKeyboardButton(
-                text=f"{'✅ ' if cfg['model'] == 'dalle' else ''}DALL-E 3",
-                callback_data="set_model:dalle"
-            ),
-        ],
-        # Соотношение сторон
-        [InlineKeyboardButton(text="📐 Соотношение сторон:", callback_data="none")],
-        [
-            InlineKeyboardButton(text=f"{'✅ ' if cfg['ratio'] == '1:1' else ''}1:1 (Квадрат)", callback_data="set_ratio:1:1"),
-            InlineKeyboardButton(text=f"{'✅ ' if cfg['ratio'] == '16:9' else ''}16:9 (Широкий)", callback_data="set_ratio:16:9"),
-            InlineKeyboardButton(text=f"{'✅ ' if cfg['ratio'] == '9:16' else ''}9:16 (Сторис)", callback_data="set_ratio:9:16"),
-        ],
-        [
-            InlineKeyboardButton(text=f"{'✅ ' if cfg['ratio'] == '4:3' else ''}4:3", callback_data="set_ratio:4:3"),
-            InlineKeyboardButton(text=f"{'✅ ' if cfg['ratio'] == '3:4' else ''}3:4", callback_data="set_ratio:3:4"),
-        ],
-        # Стиль
-        [InlineKeyboardButton(text="🎭 Стиль:", callback_data="none")],
-        [
-            InlineKeyboardButton(text=f"{'✅ ' if cfg['style'] == 'none' else ''}Обычный", callback_data="set_style:none"),
-            InlineKeyboardButton(text=f"{'✅ ' if cfg['style'] == 'realistic' else ''}Фото", callback_data="set_style:realistic"),
-            InlineKeyboardButton(text=f"{'✅ ' if cfg['style'] == 'cinematic' else ''}Кино", callback_data="set_style:cinematic"),
-        ],
-        [
-            InlineKeyboardButton(text=f"{'✅ ' if cfg['style'] == 'anime' else ''}Аниме", callback_data="set_style:anime"),
-            InlineKeyboardButton(text=f"{'✅ ' if cfg['style'] == '3d' else ''}3D", callback_data="set_style:3d"),
-            InlineKeyboardButton(text=f"{'✅ ' if cfg['style'] == 'digital' else ''}Арт", callback_data="set_style:digital"),
-        ],
-        [
-            InlineKeyboardButton(text="🔄 Сбросить настройки", callback_data="reset_settings")
-        ]
-    ]
-    return InlineKeyboardMarkup(inline_keyboard=kb)
+    # Кнопки моделей
+    m_flux = "✅ Flux" if cfg["model"] == "flux" else "Flux"
+    m_turbo = "✅ Turbo" if cfg["model"] == "turbo" else "Turbo"
+    m_real = "✅ Realism" if cfg["model"] == "realistic" else "Realism"
+    
+    # Кнопки форматов
+    r_1_1 = "✅ 1:1" if cfg["ratio"] == "1:1" else "1:1"
+    r_16_9 = "✅ 16:9" if cfg["ratio"] == "16:9" else "16:9"
+    r_9_16 = "✅ 9:16" if cfg["ratio"] == "9:16" else "9:16"
+    r_4_3 = "✅ 4:3" if cfg["ratio"] == "4:3" else "4:3"
+    
+    # Кнопки стилей
+    s_none = "✅ Стандарт" if cfg["style"] == "none" else "Стандарт"
+    s_photo = "✅ Фото" if cfg["style"] == "photo" else "Фото"
+    s_anime = "✅ Аниме" if cfg["style"] == "anime" else "Аниме"
+    s_cine = "✅ Кино" if cfg["style"] == "cinematic" else "Кино"
 
-async def generate_chad_image(prompt: str, user_id: int) -> tuple[str | None, str | None]:
-    """Генерация через официальный API Chad."""
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="— ВЫБОР МОДЕЛИ —", callback_data="none")],
+        [
+            InlineKeyboardButton(text=m_flux, callback_data="set_model:flux"),
+            InlineKeyboardButton(text=m_turbo, callback_data="set_model:turbo"),
+            InlineKeyboardButton(text=m_real, callback_data="set_model:realistic"),
+        ],
+        [InlineKeyboardButton(text="— СООТНОШЕНИЕ СТОРОН —", callback_data="none")],
+        [
+            InlineKeyboardButton(text=r_1_1, callback_data="set_ratio:1:1"),
+            InlineKeyboardButton(text=r_16_9, callback_data="set_ratio:16:9"),
+            InlineKeyboardButton(text=r_9_16, callback_data="set_ratio:9:16"),
+            InlineKeyboardButton(text=r_4_3, callback_data="set_ratio:4:3"),
+        ],
+        [InlineKeyboardButton(text="— СТИЛЬ РИСУНКА —", callback_data="none")],
+        [
+            InlineKeyboardButton(text=s_none, callback_data="set_style:none"),
+            InlineKeyboardButton(text=s_photo, callback_data="set_style:photo"),
+            InlineKeyboardButton(text=s_anime, callback_data="set_style:anime"),
+            InlineKeyboardButton(text=s_cine, callback_data="set_style:cinematic"),
+        ],
+        [InlineKeyboardButton(text="🔄 Сбросить по умолчанию", callback_data="reset_settings")]
+    ])
+    return keyboard
+
+async def translate_to_en(text: str) -> str:
+    """Точный перевод запроса на английский язык."""
+    try:
+        url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q={urllib.parse.quote(text)}"
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=5)) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    translated = "".join([s[0] for s in data[0] if s[0]])
+                    if translated.strip():
+                        return translated.strip()
+    except Exception as e:
+        logging.warning(f"Ошибка перевода: {e}")
+    return text
+
+def get_dimensions(ratio: str) -> tuple[int, int]:
+    mapping = {
+        "1:1": (1024, 1024),
+        "16:9": (1280, 720),
+        "9:16": (720, 1280),
+        "4:3": (1024, 768)
+    }
+    return mapping.get(ratio, (1024, 1024))
+
+async def generate_image(prompt: str, user_id: int) -> tuple[bytes | None, str | None]:
     cfg = get_user_config(user_id)
+    w, h = get_dimensions(cfg["ratio"])
     
-    # Добавляем стиль и параметры соотношения сторон к промпту
-    final_prompt = prompt + STYLE_PROMPTS.get(cfg["style"], "")
-    if cfg["model"] == "midjourney" and cfg["ratio"] != "1:1":
-        final_prompt += f" --ar {cfg['ratio']}"
+    # 1. Переводим и обогащаем промпт
+    translated_prompt = await translate_to_en(prompt)
+    styled_prompt = translated_prompt + STYLE_PROMPTS.get(cfg["style"], "")
+    encoded = urllib.parse.quote(styled_prompt)
+    
+    # Подбираем движок генерации
+    model_param = "flux"
+    if cfg["model"] == "turbo":
+        model_param = "turbo"
+    elif cfg["model"] == "realistic":
+        model_param = "flux-realism"
 
-    headers = {"Content-Type": "application/json"}
-    
-    # Официальные эндпоинты Chad API
-    if cfg["model"] == "midjourney":
-        url = "https://ask.chadgpt.ru/api/public/midjourney-create"
-        payload = {
-            "api_key": CHAD_API_KEY,
-            "prompt": final_prompt
-        }
-    else:
-        url = "https://ask.chadgpt.ru/api/public/image-create"
-        payload = {
-            "api_key": CHAD_API_KEY,
-            "prompt": final_prompt,
-            "model": "dall-e-3" if cfg["model"] == "dalle" else "flux"
-        }
+    seed = os.urandom(4).hex()
+    url = f"https://image.pollinations.ai/prompt/{encoded}?model={model_param}&width={w}&height={h}&seed={seed}&nologo=true"
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept": "image/*"
+    }
 
     try:
-        async with aiohttp.ClientSession() as session:
-            logging.info(f"Отправка запроса в Chad API: {url}")
-            async with session.post(url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=120)) as resp:
-                data = await resp.json()
-                logging.info(f"Ответ от Chad API [{resp.status}]: {data}")
-
+        async with aiohttp.ClientSession(headers=headers) as session:
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=60)) as resp:
                 if resp.status == 200:
-                    if data.get("is_success") is not False:
-                        img_url = data.get("image_url") or data.get("url") or data.get("response") or data.get("result")
-                        if img_url:
-                            return img_url, None
-                        return None, f"URL картинки не найден в ответе: {data}"
-                    else:
-                        err = data.get("error_message") or data.get("message") or str(data)
-                        return None, err
-                else:
-                    err = data.get("error_message") or data.get("message") or f"HTTP {resp.status}"
-                    return None, err
+                    data = await resp.read()
+                    if len(data) > 3000:
+                        return data, None
+                    return None, "Получен поврежденный файл изображения."
+                return None, f"Ошибка сервиса генерации: HTTP {resp.status}"
     except asyncio.TimeoutError:
-        return None, "Превышено время ожидания ответа от сервера Chad API."
+        return None, "Превышено время ожидания ответа от нейросети."
     except Exception as e:
-        return None, f"Ошибка сети: {e}"
+        return None, f"Ошибка соединения: {e}"
 
-@dp.message(Command("settings"))
 @dp.message(Command("start"))
+@dp.message(Command("settings"))
 async def start_handler(message: types.Message):
     user_id = message.from_user.id
     cfg = get_user_config(user_id)
 
     text = (
-        "⚙️ **Панель настроек генерации Chad AI**\n\n"
+        "🎨 **Панель генератора изображений**\n\n"
         f"• **Модель:** `{MODEL_NAMES.get(cfg['model'])}`\n"
         f"• **Формат:** `{cfg['ratio']}`\n"
         f"• **Стиль:** `{STYLE_NAMES.get(cfg['style'])}`\n\n"
-        "👇 _Нажимайте на кнопки, чтобы изменить настройки, затем отправьте текстовое описание для генерации:_"
+        "👇 _Нажимайте на кнопки, чтобы сменить параметры, либо просто напишите текст запроса:_"
     )
     await message.answer(text, reply_markup=build_settings_keyboard(user_id), parse_mode="Markdown")
 
@@ -183,11 +187,11 @@ async def callback_handler(callback: CallbackQuery):
         cfg = user_settings[user_id]
 
     text = (
-        "⚙️ **Панель настроек генерации Chad AI**\n\n"
+        "🎨 **Панель генератора изображений**\n\n"
         f"• **Модель:** `{MODEL_NAMES.get(cfg['model'])}`\n"
         f"• **Формат:** `{cfg['ratio']}`\n"
         f"• **Стиль:** `{STYLE_NAMES.get(cfg['style'])}`\n\n"
-        "👇 _Нажимайте на кнопки, чтобы изменить настройки, затем отправьте текстовое описание для генерации:_"
+        "👇 _Нажимайте на кнопки, чтобы сменить параметры, либо просто напишите текст запроса:_"
     )
 
     try:
@@ -196,8 +200,12 @@ async def callback_handler(callback: CallbackQuery):
         pass
     await callback.answer("Настройки обновлены!")
 
+@dp.callback_query(F.data == "none")
+async def empty_callback(callback: CallbackQuery):
+    await callback.answer()
+
 @dp.message(F.text)
-async def message_handler(message: types.Message):
+async def text_handler(message: types.Message):
     prompt = message.text.strip()
     if not prompt or prompt.startswith("/"):
         return
@@ -206,25 +214,25 @@ async def message_handler(message: types.Message):
     cfg = get_user_config(user_id)
 
     status_msg = await message.answer(
-        f"🎨 Генерирую через **{MODEL_NAMES.get(cfg['model'])}** ({cfg['ratio']})...\n"
-        "⏳ _Пожалуйста, подождите 15–30 секунд..._",
+        f"🎨 Генерирую через **{cfg['model'].upper()}** ({cfg['ratio']})...\n"
+        "⏳ _Пожалуйста, подождите несколько секунд..._",
         parse_mode="Markdown"
     )
 
     try:
-        image_url, error = await generate_chad_image(prompt, user_id)
+        image_bytes, error = await generate_image(prompt, user_id)
 
-        if image_url:
+        if image_bytes:
+            photo = BufferedInputFile(file=image_bytes, filename="generated.jpg")
             caption = (
                 f"✨ **Результат:**\n_{prompt}_\n\n"
-                f"🧠 Модель: `{MODEL_NAMES.get(cfg['model'])}` | Формат: `{cfg['ratio']}`"
+                f"⚙️ `{cfg['model'].upper()}` | Формат: `{cfg['ratio']}` | Стиль: `{STYLE_NAMES.get(cfg['style'])}`"
             )
-            await message.reply_photo(photo=image_url, caption=caption, parse_mode="Markdown")
+            await message.reply_photo(photo=photo, caption=caption, parse_mode="Markdown")
         else:
             await message.reply(f"❌ Ошибка генерации:\n`{error}`", parse_mode="Markdown")
-
     except Exception as e:
-        await message.reply(f"❌ Ошибка отправки: `{e}`", parse_mode="Markdown")
+        await message.reply(f"❌ Ошибка: `{e}`", parse_mode="Markdown")
     finally:
         try:
             await status_msg.delete()
@@ -233,7 +241,7 @@ async def message_handler(message: types.Message):
 
 async def main():
     await bot.delete_webhook(drop_pending_updates=True)
-    logging.info("Chad AI Бот успешно запущен!")
+    logging.info("Бот успешно запущен!")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
