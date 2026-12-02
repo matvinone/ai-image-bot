@@ -1,4 +1,6 @@
 import os
+import io
+import base64
 import asyncio
 import logging
 import aiohttp
@@ -13,44 +15,32 @@ CHAD_API_KEY = os.getenv("CHAD_API_KEY", "chad-25627aaef302e1c8383931e598a0b7ca9
 bot = Bot(token=TELEGRAM_BOT_TOKEN)
 dp = Dispatcher()
 
-async def process_nano_banana_image(prompt: str, image_url: str | None = None) -> tuple[str | None, str | None]:
-    """
-    Генерация нового изображения или изменение существующего (image-to-image).
-    """
+async def generate_from_scratch(prompt: str) -> tuple[str | None, str | None]:
+    """Генерация с нуля (текст -> картинка)."""
     create_url = "https://ask.chadgpt.ru/api/v2/public/flux-1-schnell/imagine"
     check_url = "https://ask.chadgpt.ru/api/v2/public/check"
     headers = {"Content-Type": "application/json"}
 
-    create_payload = {
+    payload = {
         "api_key": CHAD_API_KEY,
         "prompt": prompt
     }
 
-    # Если передано изображение для изменения
-    if image_url:
-        create_payload["image_url"] = image_url
-
     async with aiohttp.ClientSession() as session:
-        # 1. Создание задачи
         try:
-            async with session.post(create_url, json=create_payload, headers=headers, timeout=aiohttp.ClientTimeout(total=25)) as resp:
+            async with session.post(create_url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=20)) as resp:
                 if resp.status != 200:
                     err_text = await resp.text()
-                    return None, f"Ошибка создания задачи (HTTP {resp.status}): {err_text[:120]}"
-                
+                    return None, f"Ошибка API (HTTP {resp.status}): {err_text[:100]}"
                 data = await resp.json()
                 content_id = data.get("content_id")
                 if not content_id:
-                    return None, "API не вернул идентификатор задачи."
+                    return None, "Не получен ID задачи генерации."
         except Exception as e:
             return None, f"Ошибка соединения: {e}"
 
-        # 2. Ожидание готовности результата
-        check_payload = {
-            "api_key": CHAD_API_KEY,
-            "content_id": content_id
-        }
-
+        # Ожидание готовности
+        check_payload = {"api_key": CHAD_API_KEY, "content_id": content_id}
         for _ in range(35):
             await asyncio.sleep(2)
             try:
@@ -58,85 +48,156 @@ async def process_nano_banana_image(prompt: str, image_url: str | None = None) -
                     if resp.status == 200:
                         status_data = await resp.json()
                         status = status_data.get("status")
-
                         if status == "completed":
                             output = status_data.get("output", [])
                             if output:
                                 return output[0], None
-                            return None, "Изображение создано, но ссылка отсутствует."
-                        
+                            return None, "Картинка создана, но ссылка пустая."
                         elif status == "failed":
-                            err_msg = status_data.get("error") or status_data.get("message") or "Сбой рендеринга."
-                            return None, str(err_msg)
+                            return None, str(status_data.get("error") or "Ошибка рендеринга.")
+            except Exception as e:
+                logging.warning(f"Ошибка проверки: {e}")
+
+        return None, "Превышено время ожидания генерации."
+
+
+async def modify_existing_image(prompt: str, image_bytes: bytes) -> tuple[str | None, str | None]:
+    """Редактирование/стилизация присланного фото через передачу данных изображения."""
+    check_url = "https://ask.chadgpt.ru/api/v2/public/check"
+    headers = {"Content-Type": "application/json"}
+
+    # Кодируем картинку в base64 data-uri
+    base64_img = base64.b64encode(image_bytes).decode("utf-8")
+    data_uri = f"data:image/jpeg;base64,{base64_img}"
+
+    # Пробуем эндпоинты модификации изображений
+    endpoints = [
+        "https://ask.chadgpt.ru/api/v2/public/flux-1-schnell/imagine",
+        "https://ask.chadgpt.ru/api/v2/public/midjourney/imagine"
+    ]
+
+    async with aiohttp.ClientSession() as session:
+        content_id = None
+        last_error = ""
+
+        for url in endpoints:
+            payload = {
+                "api_key": CHAD_API_KEY,
+                "prompt": prompt,
+                "image": data_uri,
+                "image_url": data_uri,
+                "init_image": data_uri
+            }
+            try:
+                logging.info(f"Отправка фото на обработку в {url}...")
+                async with session.post(url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=25)) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        cid = data.get("content_id")
+                        if cid:
+                            content_id = cid
+                            break
+                    else:
+                        last_error = f"HTTP {resp.status}"
+            except Exception as e:
+                last_error = str(e)
+
+        if not content_id:
+            return None, f"Не удалось передать фото в нейросеть: {last_error}"
+
+        # Ожидание готовности
+        check_payload = {"api_key": CHAD_API_KEY, "content_id": content_id}
+        for _ in range(40):
+            await asyncio.sleep(2)
+            try:
+                async with session.post(check_url, json=check_payload, headers=headers, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                    if resp.status == 200:
+                        status_data = await resp.json()
+                        if status_data.get("status") == "completed":
+                            output = status_data.get("output", [])
+                            if output:
+                                return output[0], None
+                            return None, "Обработка завершена, но результат пуст."
+                        elif status_data.get("status") == "failed":
+                            return None, str(status_data.get("error") or "Сбой обработки.")
             except Exception as e:
                 logging.warning(f"Ошибка проверки статуса: {e}")
 
-        return None, "Превышено время ожидания готовности изображения."
+        return None, "Время ожидания обработки фото истекло."
+
 
 @dp.message(Command("start"))
 async def start_handler(message: types.Message):
     await message.answer(
-        "🍌 **Привет! Я бот Nano Banana Pro для создания и изменения изображений.**\n\n"
-        "✨ **Что я умею:**\n"
-        "1. **Генерация с нуля:** просто отправьте текстовое описание.\n"
-        "2. **Изменение картинок:** отправьте мне фото и в подписи (caption) напишите, как его изменить "
-        "(например: _«сделай в стиле киберпанк»_ или _«добавь снег и новогоднюю шапку»_).",
+        "🍌 **Привет! Я бот для генерации и изменения картинок.**\n\n"
+        "✨ **Как мной пользоваться:**\n"
+        "1. **Создать картинку:** просто напишите текст (например: *«рыжий кот в космосе»*).\n"
+        "2. **Изменить ваше фото:** отправьте фотографию и **в подписи к ней** напишите, что изменить (например: *«сделай в стиле аниме»* или *«добавь снег и новогоднюю шапку»*).",
         parse_mode="Markdown"
     )
 
-# Обработчик изображений (редактирование фото)
+
+# Обработчик входящих фото (редактирование)
 @dp.message(F.photo)
 async def photo_modify_handler(message: types.Message):
     prompt = message.caption.strip() if message.caption else ""
     if not prompt:
         await message.reply(
-            "⚠️ Пожалуйста, отправьте фото **с подписью**, где указано, что нужно изменить.\n\n"
-            "Пример: отправьте фото и подпишите: _«перерисуй в стиле аниме»_."
+            "⚠️ Пожалуйста, пришлите фото **с описанием в подписи (caption)**, как именно его изменить.\n\n"
+            "Пример: прикрепите фото и напишите под ним: _«сделай в стиле киберпанк»_.",
+            parse_mode="Markdown"
         )
         return
 
-    status_msg = await message.reply("🍌🎨 **Nano Banana Pro** обрабатывает ваше фото, подождите...")
+    status_msg = await message.reply("🍌🎨 Скачиваю и обрабатываю ваше фото, подождите...")
 
     try:
-        # Получаем прямую ссылку на фото через сервер Telegram
+        # Скачиваем файл напрямую в память
         photo = message.photo[-1]
-        file_info = await bot.get_file(photo.file_id)
-        telegram_file_url = f"https://api.telegram.org/file/bot{TELEGRAM_BOT_TOKEN}/{file_info.file_path}"
+        file_obj = await bot.get_file(photo.file_id)
+        
+        file_buffer = io.BytesIO()
+        await bot.download_file(file_obj.file_path, destination=file_buffer)
+        image_bytes = file_buffer.getvalue()
 
-        result_url, error = await process_nano_banana_image(prompt, image_url=telegram_file_url)
+        logging.info(f"Фото успешно скачано ({len(image_bytes)} байт), отправляем в API...")
+        result_url, error = await modify_existing_image(prompt, image_bytes)
 
         if result_url:
             await message.reply_photo(
                 photo=result_url,
-                caption=f"🍌 **Nano Banana Pro (Изменение)**\n\n✨ _{prompt}_",
+                caption=f"🍌 **Результат изменения фото:**\n\n✨ _{prompt}_",
                 parse_mode="Markdown"
             )
         else:
-            await message.answer(f"❌ Ошибка обработки изображения:\n`{error}`", parse_mode="Markdown")
+            await message.reply(f"❌ Не удалось изменить фото:\n`{error}`", parse_mode="Markdown")
+
     except Exception as e:
-        await message.answer(f"❌ Ошибка: `{e}`", parse_mode="Markdown")
+        logging.error(f"Исключение при обработке фото: {e}")
+        await message.reply(f"❌ Ошибка: `{e}`", parse_mode="Markdown")
     finally:
         try:
             await status_msg.delete()
         except Exception:
             pass
 
-# Обработчик обычного текста (генерация с нуля)
+
+# Обработчик обычного текста
 @dp.message(F.text)
-async def generate_text_handler(message: types.Message):
+async def text_handler(message: types.Message):
     prompt = message.text.strip()
     if not prompt or prompt.startswith("/"):
         return
 
-    status_msg = await message.answer("🍌🎨 **Nano Banana Pro** генерирует изображение, подождите...")
+    status_msg = await message.answer("🍌🎨 Генерирую изображение, пожалуйста, подождите...")
 
     try:
-        result_url, error = await process_nano_banana_image(prompt)
+        result_url, error = await generate_from_scratch(prompt)
 
         if result_url:
             await message.reply_photo(
                 photo=result_url,
-                caption=f"🍌 **Nano Banana Pro**\n\n✨ _{prompt}_",
+                caption=f"🍌 **Результат:**\n\n✨ _{prompt}_",
                 parse_mode="Markdown"
             )
         else:
@@ -149,10 +210,12 @@ async def generate_text_handler(message: types.Message):
         except Exception:
             pass
 
+
 async def main():
     await bot.delete_webhook(drop_pending_updates=True)
-    logging.info("Бот Nano Banana Pro запущен и готов к работе!")
+    logging.info("Бот успешно запущен!")
     await dp.start_polling(bot)
+
 
 if __name__ == "__main__":
     asyncio.run(main())
