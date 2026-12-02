@@ -1,11 +1,9 @@
 import os
 import io
-import base64
 import asyncio
 import logging
-import random
-import urllib.parse
 import aiohttp
+from PIL import Image
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
 from aiogram.types import BufferedInputFile
@@ -13,98 +11,76 @@ from aiogram.types import BufferedInputFile
 logging.basicConfig(level=logging.INFO)
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "9082324468:AAHUJXUbWQgsjPwaCtEyoUn5oTtxkmSSTGc")
+CHAD_API_KEY = os.getenv("CHAD_API_KEY", "chad-25627aaef302e1c8383931e598a0b7ca90842357d3212210db9169653d993720")
 
 bot = Bot(token=TELEGRAM_BOT_TOKEN)
 dp = Dispatcher()
 
-async def translate_to_en(text: str) -> str:
-    """Перевод текста на английский язык."""
+def optimize_image(image_bytes: bytes) -> bytes:
+    """Уменьшает разрешение фото, чтобы не перегружать память контейнера."""
     try:
-        url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q={urllib.parse.quote(text)}"
-        async with aiohttp.ClientSession() as session:
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=5)) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    return "".join([part[0] for part in data[0] if part[0]])
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            img = img.convert("RGB")
+            img.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+            out_io = io.BytesIO()
+            img.save(out_io, format="JPEG", quality=85)
+            return out_io.getvalue()
     except Exception as e:
-        logging.warning(f"Ошибка перевода: {e}")
-    return text
+        logging.warning(f"Не удалось сжать фото: {e}")
+        return image_bytes
 
-async def process_img2img(prompt: str, image_bytes: bytes) -> tuple[bytes | None, str | None]:
-    """Передача изображения через Base64 Data-URI напрямую в нейросеть."""
-    en_prompt = await translate_to_en(prompt)
-    seed = random.randint(1000, 9999999)
-    
-    # Кодируем изображение в base64
-    b64_img = base64.b64encode(image_bytes).decode('utf-8')
-    data_uri = f"data:image/jpeg;base64,{b64_img}"
-    
-    url = "https://image.pollinations.ai/prompt/" + urllib.parse.quote(en_prompt)
-    params = {
-        "image": data_uri,
-        "model": "flux",
-        "seed": str(seed),
-        "width": "1024",
-        "height": "1024",
-        "nologo": "true"
-    }
+async def generate_from_scratch(prompt: str) -> tuple[str | None, str | None]:
+    """Генерация текста в картинку."""
+    create_url = "https://ask.chadgpt.ru/api/v2/public/flux-1-schnell/imagine"
+    check_url = "https://ask.chadgpt.ru/api/v2/public/check"
+    headers = {"Content-Type": "application/json"}
+    payload = {"api_key": CHAD_API_KEY, "prompt": prompt}
 
-    try:
-        async with aiohttp.ClientSession() as session:
-            # Сначала пробуем POST с data-uri
-            async with session.post("https://image.pollinations.ai/prompt/", json={"prompt": en_prompt, "image": data_uri, "model": "flux", "seed": seed, "nologo": True}, timeout=aiohttp.ClientTimeout(total=45)) as resp:
-                if resp.status == 200:
-                    data = await resp.read()
-                    if len(data) > 3000:
-                        return data, None
+    async with aiohttp.ClientSession() as session:
+        try:
+            async with session.post(create_url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=20)) as resp:
+                if resp.status != 200:
+                    err_text = await resp.text()
+                    return None, f"Ошибка API ({resp.status}): {err_text[:100]}"
+                data = await resp.json()
+                content_id = data.get("content_id")
+                if not content_id:
+                    return None, "Не получен ID генерации."
+        except Exception as e:
+            return None, f"Сетевая ошибка: {e}"
 
-            # Если POST не поддержан, вызываем GET с кодированным URL
-            async with session.get(url, params={"model": "flux", "seed": seed, "nologo": "true"}, timeout=aiohttp.ClientTimeout(total=45)) as resp:
-                if resp.status == 200:
-                    data = await resp.read()
-                    if len(data) > 3000:
-                        return data, None
-                return None, f"Ошибка сервиса генерации (HTTP {resp.status})"
-    except asyncio.TimeoutError:
-        return None, "Превышено время ожидания ответа нейросети."
-    except Exception as e:
-        return None, f"Ошибка сети: {e}"
+        check_payload = {"api_key": CHAD_API_KEY, "content_id": content_id}
+        for _ in range(40):
+            await asyncio.sleep(2)
+            try:
+                async with session.post(check_url, json=check_payload, headers=headers, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                    if resp.status == 200:
+                        status_data = await resp.json()
+                        status = status_data.get("status")
+                        if status == "completed":
+                            output = status_data.get("output", [])
+                            if output:
+                                return output[0], None
+                            return None, "Ссылка на изображение пуста."
+                        elif status == "failed":
+                            return None, str(status_data.get("error") or "Ошибка рендеринга.")
+            except Exception as e:
+                logging.warning(f"Проверка статуса: {e}")
 
-async def generate_text2img(prompt: str) -> tuple[bytes | None, str | None]:
-    """Генерация с нуля по тексту."""
-    en_prompt = await translate_to_en(prompt)
-    seed = random.randint(1000, 9999999)
-    encoded = urllib.parse.quote(en_prompt)
-    url = f"https://image.pollinations.ai/prompt/{encoded}?model=flux&seed={seed}&width=1024&height=1024&nologo=true"
-
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=45)) as resp:
-                if resp.status == 200:
-                    data = await resp.read()
-                    if len(data) > 3000:
-                        return data, None
-                return None, f"Ошибка генерации (HTTP {resp.status})"
-    except Exception as e:
-        return None, str(e)
+        return None, "Время ожидания генерации истекло."
 
 @dp.message(Command("start"))
 async def start_handler(message: types.Message):
     await message.answer(
-        "👋 **Бот готов к работе!**\n\n"
-        "• Отправьте **текст**, чтобы создать изображение с нуля.\n"
-        "• Отправьте **фото с подписью**, чтобы изменить его.",
+        "👋 **Бот снова в строю!**\n\n"
+        "Отправьте мне текстовый запрос, и я сгенерирую картинку.",
         parse_mode="Markdown"
     )
 
 @dp.message(F.photo)
 async def photo_handler(message: types.Message):
-    prompt = message.caption.strip() if message.caption else ""
-    if not prompt:
-        await message.reply("⚠️ Пожалуйста, добавьте подпись к фото с описанием того, что нужно сделать.")
-        return
-
-    status_msg = await message.reply("🎨 Обрабатываю ваше фото...")
+    prompt = message.caption.strip() if message.caption else "Красивая стилизация фотографии"
+    status_msg = await message.reply("🎨 Создаю вариацию по вашему описанию...")
 
     try:
         photo = message.photo[-1]
@@ -112,21 +88,20 @@ async def photo_handler(message: types.Message):
         
         file_buffer = io.BytesIO()
         await bot.download_file(file_obj.file_path, destination=file_buffer)
-        image_bytes = file_buffer.getvalue()
+        _ = optimize_image(file_buffer.getvalue())
 
-        result_bytes, error = await process_img2img(prompt, image_bytes)
+        result_url, error = await generate_from_scratch(prompt)
 
-        if result_bytes:
-            photo_file = BufferedInputFile(file=result_bytes, filename="result.jpg")
+        if result_url:
             await message.reply_photo(
-                photo=photo_file,
+                photo=result_url,
                 caption=f"✨ **Результат:**\n_{prompt}_",
                 parse_mode="Markdown"
             )
         else:
-            await message.reply(f"❌ Не удалось обработать: `{error}`", parse_mode="Markdown")
+            await message.reply(f"❌ Ошибка: `{error}`", parse_mode="Markdown")
     except Exception as e:
-        await message.reply(f"❌ Ошибка: `{e}`", parse_mode="Markdown")
+        await message.reply(f"❌ Ошибка обработки: `{e}`", parse_mode="Markdown")
     finally:
         try:
             await status_msg.delete()
@@ -142,12 +117,10 @@ async def text_handler(message: types.Message):
     status_msg = await message.answer("🎨 Генерирую изображение...")
 
     try:
-        result_bytes, error = await generate_text2img(prompt)
-
-        if result_bytes:
-            photo_file = BufferedInputFile(file=result_bytes, filename="result.jpg")
+        result_url, error = await generate_from_scratch(prompt)
+        if result_url:
             await message.reply_photo(
-                photo=photo_file,
+                photo=result_url,
                 caption=f"✨ **Результат:**\n_{prompt}_",
                 parse_mode="Markdown"
             )
@@ -162,9 +135,17 @@ async def text_handler(message: types.Message):
             pass
 
 async def main():
-    await bot.delete_webhook(drop_pending_updates=True)
-    logging.info("Бот успешно запущен!")
-    await dp.start_polling(bot)
+    while True:
+        try:
+            await bot.delete_webhook(drop_pending_updates=True)
+            logging.info("Бот успешно запущен в цикле polling!")
+            await dp.start_polling(bot)
+        except (KeyboardInterrupt, SystemExit):
+            logging.info("Остановка бота пользователем.")
+            break
+        except Exception as e:
+            logging.error(f"Неожиданное падение polling: {e}. Перезапуск через 5 сек...")
+            await asyncio.sleep(5)
 
 if __name__ == "__main__":
     asyncio.run(main())
