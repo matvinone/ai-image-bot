@@ -1,5 +1,4 @@
 import os
-import io
 import asyncio
 import logging
 import aiohttp
@@ -15,11 +14,30 @@ CHAD_API_KEY = os.getenv("CHAD_API_KEY", "chad-82deeb8e6257a6f8fcd8234004427ab9a
 bot = Bot(token=TELEGRAM_BOT_TOKEN)
 dp = Dispatcher()
 
-# Настройки пользователей
+# Хранилище настроек пользователей
 user_settings: dict[int, dict] = {}
 
 DEFAULT_SETTINGS = {
-    "ratio": "1:1"  # Допустимые значения: "1:1", "16:9", "9:16", "4:3", "3:4"
+    "ratio": "1:1",
+    "style": "none"
+}
+
+STYLE_NAMES = {
+    "none": "Обычный",
+    "photo": "📷 Фото",
+    "cinema": "🎬 Кино",
+    "anime": "🌸 Аниме",
+    "3d": "🧊 3D",
+    "art": "🖌️ Арт"
+}
+
+STYLE_PROMPTS = {
+    "none": "",
+    "photo": ", реалистичное фото, гипердетализация, студийное освещение, 8k",
+    "cinema": ", кинематографичный кадр из фильма, драматичный свет, глубина резкости",
+    "anime": ", аниме стиль, студия ghibli, насыщенные цвета, высокая детализация",
+    "3d": ", 3d рендер, unreal engine 5, объемный свет, детальная текстура",
+    "art": ", цифровой рисунок, концепт арт, шедевр, плавные тени"
 }
 
 def get_user_config(user_id: int) -> dict:
@@ -27,222 +45,144 @@ def get_user_config(user_id: int) -> dict:
         user_settings[user_id] = DEFAULT_SETTINGS.copy()
     return user_settings[user_id]
 
-def build_settings_keyboard(user_id: int) -> InlineKeyboardMarkup:
+def build_menu(user_id: int) -> InlineKeyboardMarkup:
     cfg = get_user_config(user_id)
+    cur_r = cfg["ratio"]
+    cur_s = cfg["style"]
+
     kb = [
+        [InlineKeyboardButton(text="📐 Формат кадра:", callback_data="noop")],
         [
-            InlineKeyboardButton(
-                text=f"{'✅ ' if cfg['ratio'] == '1:1' else ''}1:1 (Квадрат)",
-                callback_data="set_ratio:1:1"
-            ),
-            InlineKeyboardButton(
-                text=f"{'✅ ' if cfg['ratio'] == '16:9' else ''}16:9 (Широкий)",
-                callback_data="set_ratio:16:9"
-            ),
+            InlineKeyboardButton(text=f"{'✅ ' if cur_r == '1:1' else ''}1:1 Квадрат", callback_data="r:1:1"),
+            InlineKeyboardButton(text=f"{'✅ ' if cur_r == '16:9' else ''}16:9 Горизонт", callback_data="r:16:9"),
+            InlineKeyboardButton(text=f"{'✅ ' if cur_r == '9:16' else ''}9:16 Сторис", callback_data="r:9:16"),
         ],
         [
-            InlineKeyboardButton(
-                text=f"{'✅ ' if cfg['ratio'] == '9:16' else ''}9:16 (Вертикальный)",
-                callback_data="set_ratio:9:16"
-            ),
-            InlineKeyboardButton(
-                text=f"{'✅ ' if cfg['ratio'] == '4:3' else ''}4:3",
-                callback_data="set_ratio:4:3"
-            ),
-            InlineKeyboardButton(
-                text=f"{'✅ ' if cfg['ratio'] == '3:4' else ''}3:4",
-                callback_data="set_ratio:3:4"
-            ),
+            InlineKeyboardButton(text=f"{'✅ ' if cur_r == '4:3' else ''}4:3", callback_data="r:4:3"),
+            InlineKeyboardButton(text=f"{'✅ ' if cur_r == '3:4' else ''}3:4", callback_data="r:3:4"),
+        ],
+        [InlineKeyboardButton(text="🎭 Стиль:", callback_data="noop")],
+        [
+            InlineKeyboardButton(text=f"{'✅ ' if cur_s == 'none' else ''}Обычный", callback_data="s:none"),
+            InlineKeyboardButton(text=f"{'✅ ' if cur_s == 'photo' else ''}Фото", callback_data="s:photo"),
+            InlineKeyboardButton(text=f"{'✅ ' if cur_s == 'cinema' else ''}Кино", callback_data="s:cinema"),
+        ],
+        [
+            InlineKeyboardButton(text=f"{'✅ ' if cur_s == 'anime' else ''}Аниме", callback_data="s:anime"),
+            InlineKeyboardButton(text=f"{'✅ ' if cur_s == '3d' else ''}3D", callback_data="s:3d"),
+            InlineKeyboardButton(text=f"{'✅ ' if cur_s == 'art' else ''}Арт", callback_data="s:art"),
         ]
     ]
     return InlineKeyboardMarkup(inline_keyboard=kb)
 
-async def upload_temp_image(image_bytes: bytes) -> str | None:
-    """Загрузка изображения на временный хостинг для создания публичной ссылки."""
-    try:
-        url = "https://litterbox.catbox.moe/resources/internals/api.php"
-        data = aiohttp.FormData()
-        data.add_field("reqtype", "fileupload")
-        data.add_field("time", "1h")
-        data.add_field("fileToUpload", image_bytes, filename="input.jpg", content_type="image/jpeg")
+async def generate_image(prompt: str, user_id: int) -> tuple[str | None, str | None]:
+    cfg = get_user_config(user_id)
+    full_prompt = prompt + STYLE_PROMPTS.get(cfg["style"], "")
 
-        async with aiohttp.ClientSession() as session:
-            async with session.post(url, data=data, timeout=aiohttp.ClientTimeout(total=20)) as resp:
-                if resp.status == 200:
-                    res_text = (await resp.text()).strip()
-                    if res_text.startswith("http"):
-                        return res_text
-    except Exception as e:
-        logging.error(f"Ошибка загрузки фото: {e}")
-    return None
-
-async def generate_nano_banana_pro(prompt: str, ratio: str = "1:1", input_image_url: str | None = None) -> tuple[str | None, str | None]:
-    """Вызов Nano Banana Pro через Chad API без лишних параметров во избежание ошибки 422."""
+    create_url = "https://ask.chadgpt.ru/api/v2/public/flux-1-schnell/imagine"
     check_url = "https://ask.chadgpt.ru/api/v2/public/check"
     headers = {"Content-Type": "application/json"}
 
-    # Эндпоинты Nano Banana Pro на ChadGPT
-    primary_url = "https://ask.chadgpt.ru/api/v2/public/nano-banana-pro/imagine"
-    fallback_url = "https://ask.chadgpt.ru/api/v2/public/flux-1-schnell/imagine"
-
     payload = {
         "api_key": CHAD_API_KEY,
-        "prompt": prompt
+        "prompt": full_prompt,
+        "aspect_ratio": cfg["ratio"]
     }
 
-    # Добавляем изображение, если это режим редактирования
-    if input_image_url:
-        payload["image_url"] = input_image_url
-
     async with aiohttp.ClientSession() as session:
-        content_id = None
-        
-        # 1. Запуск задачи
-        for endpoint in [primary_url, fallback_url]:
+        try:
+            async with session.post(create_url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=20)) as resp:
+                data = await resp.json()
+                if resp.status != 200 or not data.get("content_id"):
+                    err = data.get("error_message") or data.get("message") or f"HTTP {resp.status}"
+                    return None, f"Ошибка создания: {err}"
+                content_id = data["content_id"]
+        except Exception as e:
+            return None, f"Сетевая ошибка: {e}"
+
+        check_payload = {"api_key": CHAD_API_KEY, "content_id": content_id}
+
+        for _ in range(35):
+            await asyncio.sleep(2)
             try:
-                logging.info(f"Отправка запроса в {endpoint}...")
-                async with session.post(endpoint, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=30)) as resp:
-                    resp_json = await resp.json()
-                    if resp.status == 200 and resp_json.get("content_id"):
-                        content_id = resp_json.get("content_id")
-                        logging.info(f"Задача создана успешно, content_id: {content_id}")
-                        break
-                    else:
-                        logging.warning(f"Ошибка на {endpoint} (HTTP {resp.status}): {resp_json}")
-            except Exception as e:
-                logging.warning(f"Ошибка вызова {endpoint}: {e}")
-
-        if not content_id:
-            return None, "Не удалось создать задачу генерации. Проверьте баланс и ключ API."
-
-        # 2. Ожидание готовности результата
-        check_payload = {
-            "api_key": CHAD_API_KEY,
-            "content_id": content_id
-        }
-
-        for attempt in range(1, 40):
-            await asyncio.sleep(2.5)
-            try:
-                async with session.post(check_url, json=check_payload, headers=headers, timeout=aiohttp.ClientTimeout(total=20)) as resp:
+                async with session.post(check_url, json=check_payload, headers=headers, timeout=aiohttp.ClientTimeout(total=15)) as resp:
                     if resp.status == 200:
                         status_data = await resp.json()
                         status = status_data.get("status")
 
                         if status == "completed":
                             output = status_data.get("output", [])
-                            if output and len(output) > 0:
+                            if output:
                                 return output[0], None
-                            return None, "Генерация завершена, но результат отсутствует."
+                            return None, "Изображение создано, но ссылка пуста."
                         elif status == "failed":
-                            err_msg = status_data.get("error") or status_data.get("message") or "Сбой рендеринга."
+                            err_msg = status_data.get("error") or status_data.get("message") or "Сбой генерации."
                             return None, str(err_msg)
             except Exception as e:
-                logging.warning(f"Ошибка проверки статуса #{attempt}: {e}")
+                logging.warning(f"Ошибка проверки статуса: {e}")
 
-        return None, "Превышено время ожидания готовности изображения (90 сек)."
+        return None, "Превышено время ожидания готовности (70 сек)."
+
+def get_menu_text(user_id: int) -> str:
+    cfg = get_user_config(user_id)
+    return (
+        "🎨 **Генератор изображений (Chad API)**\n\n"
+        f"• **Формат:** `{cfg['ratio']}`\n"
+        f"• **Стиль:** `{STYLE_NAMES.get(cfg['style'])}`\n\n"
+        "👇 _Выберите нужные параметры кнопками ниже, а затем просто отправьте текст для генерации:_"
+    )
 
 @dp.message(Command("start"))
 @dp.message(Command("settings"))
 async def start_handler(message: types.Message):
     user_id = message.from_user.id
-    cfg = get_user_config(user_id)
-    text = (
-        "🍌 **Nano Banana Pro (Chad AI)**\n\n"
-        "✨ **Возможности:**\n"
-        "1. **Генерация с нуля:** просто отправьте текстовый запрос на русском языке.\n"
-        "2. **Изменение фото:** отправьте фотографию и в подписи (caption) укажите, что изменить.\n\n"
-        f"📐 Текущее соотношение сторон: `{cfg['ratio']}`"
-    )
-    await message.answer(text, reply_markup=build_settings_keyboard(user_id), parse_mode="Markdown")
+    await message.answer(get_menu_text(user_id), reply_markup=build_menu(user_id), parse_mode="Markdown")
 
-@dp.callback_query(F.data.startswith("set_ratio:"))
-async def ratio_callback_handler(callback: CallbackQuery):
+@dp.callback_query(F.data.startswith("r:") | F.data.startswith("s:"))
+async def callback_handler(callback: CallbackQuery):
     user_id = callback.from_user.id
     cfg = get_user_config(user_id)
-    cfg["ratio"] = callback.data.split(":")[1]
+    data = callback.data
 
-    text = (
-        "🍌 **Nano Banana Pro (Chad AI)**\n\n"
-        "✨ **Возможности:**\n"
-        "1. **Генерация с нуля:** просто отправьте текстовый запрос на русском языке.\n"
-        "2. **Изменение фото:** отправьте фотографию и в подписи (caption) укажите, что изменить.\n\n"
-        f"📐 Текущее соотношение сторон: `{cfg['ratio']}`"
-    )
+    if data.startswith("r:"):
+        cfg["ratio"] = data.split(":")[1]
+    elif data.startswith("s:"):
+        cfg["style"] = data.split(":")[1]
+
     try:
-        await callback.message.edit_text(text, reply_markup=build_settings_keyboard(user_id), parse_mode="Markdown")
+        await callback.message.edit_text(get_menu_text(user_id), reply_markup=build_menu(user_id), parse_mode="Markdown")
     except Exception:
         pass
-    await callback.answer(f"Выбран формат {cfg['ratio']}")
+    await callback.answer("Настройки обновлены!")
 
-# Обработка отправки фото для изменения
-@dp.message(F.photo)
-async def photo_modify_handler(message: types.Message):
-    prompt = message.caption.strip() if message.caption else ""
-    if not prompt:
-        await message.reply("⚠️ Пожалуйста, отправьте фото **с подписью**, описывающей, что нужно изменить.")
-        return
+@dp.callback_query(F.data == "noop")
+async def noop_handler(callback: CallbackQuery):
+    await callback.answer()
 
-    user_id = message.from_user.id
-    cfg = get_user_config(user_id)
-    status_msg = await message.reply("🍌🎨 **Nano Banana Pro** изменяет изображение, подождите...")
-
-    try:
-        # Скачиваем фото из Telegram
-        photo = message.photo[-1]
-        file_info = await bot.get_file(photo.file_id)
-        file_buffer = io.BytesIO()
-        await bot.download_file(file_info.file_path, destination=file_buffer)
-        image_bytes = file_buffer.getvalue()
-
-        # Создаём публичную ссылку
-        hosted_url = await upload_temp_image(image_bytes)
-        if not hosted_url:
-            await message.reply("❌ Не удалось загрузить исходное фото для обработки.")
-            return
-
-        result_url, error = await generate_nano_banana_pro(prompt, ratio=cfg["ratio"], input_image_url=hosted_url)
-
-        if result_url:
-            await message.reply_photo(
-                photo=result_url,
-                caption=f"🍌 **Nano Banana Pro**\n\n📝 _{prompt}_",
-                parse_mode="Markdown"
-            )
-        else:
-            await message.reply(f"❌ Ошибка: `{error}`", parse_mode="Markdown")
-    except Exception as e:
-        await message.reply(f"❌ Непредвиденная ошибка: `{e}`", parse_mode="Markdown")
-    finally:
-        try:
-            await status_msg.delete()
-        except Exception:
-            pass
-
-# Генерация по обычному текстовому описанию
 @dp.message(F.text)
-async def text_generate_handler(message: types.Message):
+async def generate_handler(message: types.Message):
     prompt = message.text.strip()
     if not prompt or prompt.startswith("/"):
         return
 
     user_id = message.from_user.id
     cfg = get_user_config(user_id)
-    status_msg = await message.answer("🍌🎨 **Nano Banana Pro** создаёт изображение...")
+
+    status_msg = await message.answer("🎨 Создаю изображение, пожалуйста, подождите...")
 
     try:
-        result_url, error = await generate_nano_banana_pro(prompt, ratio=cfg["ratio"])
+        image_url, error = await generate_image(prompt, user_id)
 
-        if result_url:
-            await message.reply_photo(
-                photo=result_url,
-                caption=f"🍌 **Nano Banana Pro**\n\n✨ _{prompt}_",
-                parse_mode="Markdown"
+        if image_url:
+            caption = (
+                f"✨ **Результат:**\n_{prompt}_\n\n"
+                f"📐 Формат: `{cfg['ratio']}` | 🎭 Стиль: `{STYLE_NAMES.get(cfg['style'])}`"
             )
+            await message.reply_photo(photo=image_url, caption=caption, parse_mode="Markdown")
         else:
-            await message.reply(f"❌ Ошибка генерации: `{error}`", parse_mode="Markdown")
+            await message.reply(f"❌ Ошибка генерации:\n`{error}`", parse_mode="Markdown")
     except Exception as e:
-        await message.reply(f"❌ Непредвиденная ошибка: `{e}`", parse_mode="Markdown")
+        await message.reply(f"❌ Ошибка: `{e}`", parse_mode="Markdown")
     finally:
         try:
             await status_msg.delete()
@@ -251,7 +191,7 @@ async def text_generate_handler(message: types.Message):
 
 async def main():
     await bot.delete_webhook(drop_pending_updates=True)
-    logging.info("Бот на базе Nano Banana Pro успешно запущен!")
+    logging.info("Бот успешно запущен и готов к работе!")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
